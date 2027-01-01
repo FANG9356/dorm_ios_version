@@ -211,6 +211,7 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 	}
 
 	if text == "การเงิน" {
+		db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 		var userID int
 		var roomNumber, fullName string
 		err := db.QueryRow("SELECT user_id, room_number, full_name FROM users WHERE line_user_id = ?", lineUserID).
@@ -235,16 +236,19 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 	}
 
 	if text == "ติดต่อ" || text == "ติดต่อนิติบุคคล" {
+		db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 		replyToLineWithFlexMessage(replyToken, "ช่องทางการติดต่อ", buildContactMenuFlexMessage())
 		return
 	}
 	
 	if text == "wifi" || text == "ไวไฟ" || text == "อินเทอร์เน็ต" || text == "รหัสไวไฟ" {
+		db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 		replyToLineWithFlexMessage(replyToken, "รหัสอินเทอร์เน็ต (Wi-Fi)", buildWifiFlexMessage())
 		return
 	}
 
 	if text == "บริการ" || text == "บริการรอบหอพัก" || text == "บริการแนะนำ" || text == "ร้านค้า" || text == "รอบหอพัก" || text == "แผนที่" || text == "แผนที่หอพัก" || text == "แผนที่รอบหอ" || text == "นำทาง" || text == "เส้นทาง" {
+		db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 		replyToLineWithFlexMessage(replyToken, "บริการและร้านค้ารอบหอพัก", map[string]interface{}{
 			"type": "bubble",
 			"size": "kilo",
@@ -290,6 +294,7 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 	}
 
 	if text == "ประวัติ" || text == "ประวัติการชำระ" || text == "ใบเสร็จ" {
+		db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 		replyToLineWithFlexMessage(replyToken, "ข้อมูลของฉันและประวัติการชำระ", map[string]interface{}{
 			"type": "bubble",
 			"size": "kilo",
@@ -343,7 +348,7 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 			return
 		}
 		db.Exec("UPDATE users SET bot_state = 'contact_admin' WHERE line_user_id = ?", lineUserID)
-		replyToLineWithQuickReply(replyToken, "ยินดีรับเรื่องค่ะ สามารถพิมพ์ข้อความที่ต้องการติดต่อได้เลย เมื่อเรียบร้อยแล้วกดปุ่มด้านล่างนะคะ", []string{"สิ้นสุดการฝากข้อความ"})
+		replyToLine(replyToken, "ยินดีรับเรื่องค่ะ สามารถพิมพ์ข้อความที่ต้องการติดต่อนิติบุคคลได้เลยนะคะ")
 		return
 	}
 
@@ -412,21 +417,19 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 			return
 		}
 	} else if botState == "contact_admin" {
-		if text == "สิ้นสุดการฝากข้อความ" {
-			_, _ = db.Exec("UPDATE resident_messages SET is_submitted = 1 WHERE line_user_id = ? AND is_submitted = 0", lineUserID)
+		if text == "เมนู" || text == "ยกเลิก" || text == "ออก" || text == "สิ้นสุดการฝากข้อความ" {
 			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
-			replyToLine(replyToken, "รับเรื่องเรียบร้อยค่ะ นิติบุคคลจะติดต่อกลับโดยเร็วที่สุดนะคะ")
-			return
-		} else if text == "เมนู" || text == "ยกเลิก" || text == "ออก" {
-			_, _ = db.Exec("UPDATE resident_messages SET is_submitted = 1 WHERE line_user_id = ? AND is_submitted = 0", lineUserID)
-			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
+			if text == "สิ้นสุดการฝากข้อความ" {
+				replyToLine(replyToken, "รับเรื่องเรียบร้อยค่ะ นิติบุคคลจะติดต่อกลับโดยเร็วที่สุดนะคะ")
+				return
+			}
 		} else if text != "การเงิน" && text != "แจ้งซ่อม" && !strings.HasPrefix(text, "ผูกบัญชี") {
 			msgText := strings.TrimSpace(text)
 			if msgText == "" {
 				return
 			}
 			_, insertErr := db.Exec(
-				"INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, is_submitted, created_at) VALUES (?, ?, ?, 'resident', ?, ?, 0, 0, ?)",
+				"INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, is_submitted, created_at) VALUES (?, ?, ?, 'resident', ?, ?, 0, 1, ?)",
 				userID, roomNumber, lineUserID, fullName, msgText, canonicalUTCTimestamp(),
 			)
 			if insertErr != nil {

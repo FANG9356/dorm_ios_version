@@ -75,37 +75,29 @@ func TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu(t *testing.T) {
 		t.Fatalf("expected bot_state 'contact_admin', got %q", botState)
 	}
 
-	// 2. User types multiple messages while in contact_admin state (buffered, not yet visible in app)
+	// 2. User types multiple messages while in contact_admin state (sent immediately to app)
 	handleTextMessage(master, tenantDB, 1, "reply-2", "U_RESIDENT_104", "อยากทราบว่าจ่ายเงินตามเงื่อนไขเดิมหลังสิ้นปีได้ไหมคะ", "https://dorminet.studio")
 	handleTextMessage(master, tenantDB, 1, "reply-3", "U_RESIDENT_104", "รบกวนติดต่อกลับด้วยนะคะ", "https://dorminet.studio")
 
-	threadsBefore, _, err := queryResidentThreads(tenantDB)
+	threadsNow, unreadNow, err := queryResidentThreads(tenantDB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(threadsBefore) != 0 {
-		t.Fatalf("expected 0 submitted threads before ending message, got %d", len(threadsBefore))
+	if len(threadsNow) != 1 || unreadNow != 2 {
+		t.Fatalf("expected 1 thread with 2 unread immediately, got threads=%d unread=%d", len(threadsNow), unreadNow)
 	}
 
-	// Bot stays in contact_admin until user finishes
+	// Bot stays in contact_admin until user chooses another menu item
 	_ = tenantDB.QueryRow("SELECT bot_state FROM users WHERE line_user_id = 'U_RESIDENT_104'").Scan(&botState)
 	if botState != "contact_admin" {
 		t.Fatalf("expected bot_state to remain 'contact_admin', got %q", botState)
 	}
 
-	// 3. User clicks "สิ้นสุดการฝากข้อความ" to submit and exit contact_admin mode
-	handleTextMessage(master, tenantDB, 1, "reply-4", "U_RESIDENT_104", "สิ้นสุดการฝากข้อความ", "https://dorminet.studio")
+	// 3. User taps another menu (e.g., wifi) and automatically exits contact_admin mode
+	handleTextMessage(master, tenantDB, 1, "reply-4", "U_RESIDENT_104", "wifi", "https://dorminet.studio")
 	_ = tenantDB.QueryRow("SELECT bot_state FROM users WHERE line_user_id = 'U_RESIDENT_104'").Scan(&botState)
 	if botState != "none" {
-		t.Fatalf("expected bot_state 'none' after สิ้นสุดการฝากข้อความ, got %q", botState)
-	}
-
-	threadsAfter, unreadAfter, err := queryResidentThreads(tenantDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(threadsAfter) != 1 || unreadAfter != 2 {
-		t.Fatalf("expected 1 submitted thread with 2 unread after ending, got threads=%d unread=%d", len(threadsAfter), unreadAfter)
+		t.Fatalf("expected bot_state 'none' after tapping another menu, got %q", botState)
 	}
 }
 
