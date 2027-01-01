@@ -433,7 +433,6 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 				replyToLine(replyToken, "เกิดข้อผิดพลาดในการบันทึกข้อความ กรุณาลองใหม่อีกครั้งค่ะ")
 				return
 			}
-			replyToLineWithQuickReply(replyToken, "รับข้อความไว้แล้วค่ะ พิมพ์ต่อได้เลยหรือกดปุ่มด้านล่างเมื่อเรียบร้อยนะคะ", []string{"สิ้นสุดการฝากข้อความ"})
 			return
 		}
 	}
