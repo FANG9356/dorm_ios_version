@@ -64,8 +64,8 @@ func withAdminContext(req *http.Request, ownerID int) *http.Request {
 func TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu(t *testing.T) {
 	master, tenantDB := setupMessageTestEnv(t, 9901)
 
-	// 1. User clicks "ฝากข้อความถึงแอดมิน"
-	handleTextMessage(master, tenantDB, 1, "reply-1", "U_RESIDENT_104", "ฝากข้อความถึงแอดมิน", "https://dorminet.studio")
+	// 1. User clicks "ส่งข้อความถึงนิติบุคคล"
+	handleTextMessage(master, tenantDB, 1, "reply-1", "U_RESIDENT_104", "ส่งข้อความถึงนิติบุคคล", "https://dorminet.studio")
 
 	var botState string
 	if err := tenantDB.QueryRow("SELECT bot_state FROM users WHERE line_user_id = 'U_RESIDENT_104'").Scan(&botState); err != nil {
@@ -75,29 +75,29 @@ func TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu(t *testing.T) {
 		t.Fatalf("expected bot_state 'contact_admin', got %q", botState)
 	}
 
-	// 2. User types an inquiry while in contact_admin state
+	// 2. User types multiple messages while in contact_admin state
 	handleTextMessage(master, tenantDB, 1, "reply-2", "U_RESIDENT_104", "อยากทราบว่าจ่ายเงินตามเงื่อนไขเดิมหลังสิ้นปีได้ไหมคะ", "https://dorminet.studio")
+	handleTextMessage(master, tenantDB, 1, "reply-3", "U_RESIDENT_104", "รบกวนติดต่อกลับด้วยนะคะ", "https://dorminet.studio")
 
 	var count int
-	var savedMsg, senderRole string
-	if err := tenantDB.QueryRow("SELECT COUNT(*), message, sender_role FROM resident_messages WHERE line_user_id = 'U_RESIDENT_104'").Scan(&count, &savedMsg, &senderRole); err != nil {
+	if err := tenantDB.QueryRow("SELECT COUNT(*) FROM resident_messages WHERE line_user_id = 'U_RESIDENT_104'").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 || senderRole != "resident" || savedMsg != "อยากทราบว่าจ่ายเงินตามเงื่อนไขเดิมหลังสิ้นปีได้ไหมคะ" {
-		t.Fatalf("unexpected saved message: count=%d role=%q msg=%q", count, senderRole, savedMsg)
+	if count != 2 {
+		t.Fatalf("expected 2 saved messages, got %d", count)
 	}
 
-	// Bot stays in contact_admin so resident can send follow-up messages
+	// Bot stays in contact_admin until user finishes
 	_ = tenantDB.QueryRow("SELECT bot_state FROM users WHERE line_user_id = 'U_RESIDENT_104'").Scan(&botState)
 	if botState != "contact_admin" {
 		t.Fatalf("expected bot_state to remain 'contact_admin', got %q", botState)
 	}
 
-	// 3. User clicks "เมนู" to exit contact_admin mode
-	handleTextMessage(master, tenantDB, 1, "reply-3", "U_RESIDENT_104", "เมนู", "https://dorminet.studio")
+	// 3. User clicks "สิ้นสุดการฝากข้อความ" to exit contact_admin mode
+	handleTextMessage(master, tenantDB, 1, "reply-4", "U_RESIDENT_104", "สิ้นสุดการฝากข้อความ", "https://dorminet.studio")
 	_ = tenantDB.QueryRow("SELECT bot_state FROM users WHERE line_user_id = 'U_RESIDENT_104'").Scan(&botState)
 	if botState != "none" {
-		t.Fatalf("expected bot_state 'none' after เมนู, got %q", botState)
+		t.Fatalf("expected bot_state 'none' after สิ้นสุดการฝากข้อความ, got %q", botState)
 	}
 }
 

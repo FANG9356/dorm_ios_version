@@ -90,7 +90,7 @@ func buildContactMenuFlexMessage() map[string]interface{} {
 							"action": map[string]interface{}{
 								"type":  "message",
 								"label": "ส่งข้อความถึงนิติบุคคล",
-								"text":  "ฝากข้อความถึงแอดมิน",
+								"text":  "ส่งข้อความถึงนิติบุคคล",
 							},
 							"color": "#f1f5f9",
 						},

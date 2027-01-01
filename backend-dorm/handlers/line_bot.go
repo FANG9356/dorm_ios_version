@@ -334,7 +334,7 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 		return
 	}
 	
-	if text == "ฝากข้อความถึงแอดมิน" {
+	if text == "ส่งข้อความถึงนิติบุคคล" || text == "ฝากข้อความถึงแอดมิน" {
 		var userID int
 		var roomNumber string
 		err := db.QueryRow("SELECT user_id, room_number FROM users WHERE line_user_id = ?", lineUserID).Scan(&userID, &roomNumber)
@@ -343,7 +343,7 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 			return
 		}
 		db.Exec("UPDATE users SET bot_state = 'contact_admin' WHERE line_user_id = ?", lineUserID)
-		replyToLineWithQuickReply(replyToken, "สามารถพิมพ์ข้อความหรือคำถามทิ้งไว้ได้เลยค่ะ แอดมินจะเข้ามาตอบกลับให้เร็วที่สุดนะคะ\n(หากต้องการกลับสู่เมนูหลัก กดปุ่ม 'เมนู' ด้านล่าง)", []string{"เมนู"})
+		replyToLineWithQuickReply(replyToken, "สามารถพิมพ์ข้อความหรือคำถามถึงนิติบุคคลได้เลยค่ะ\nเมื่อพิมพ์ครบแล้วกดปุ่ม 'สิ้นสุดการฝากข้อความ' ด้านล่างนะคะ", []string{"สิ้นสุดการฝากข้อความ"})
 		return
 	}
 
@@ -412,12 +412,15 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 			return
 		}
 	} else if botState == "contact_admin" {
-		if text == "เมนู" || text == "ยกเลิก" || text == "ออก" {
+		if text == "สิ้นสุดการฝากข้อความ" {
+			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
+			replyToLine(replyToken, "บันทึกข้อความถึงนิติบุคคลเรียบร้อยค่ะ นิติบุคคลจะตอบกลับผ่านแชทนี้โดยเร็วที่สุดนะคะ")
+			return
+		} else if text == "เมนู" || text == "ยกเลิก" || text == "ออก" {
 			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 		} else if text != "การเงิน" && text != "แจ้งซ่อม" && !strings.HasPrefix(text, "ผูกบัญชี") {
 			msgText := strings.TrimSpace(text)
 			if msgText == "" {
-				replyToLineWithQuickReply(replyToken, "กรุณาพิมพ์ข้อความที่ต้องการส่งถึงนิติบุคคลค่ะ", []string{"เมนู"})
 				return
 			}
 			_, insertErr := db.Exec(
@@ -428,7 +431,6 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 				replyToLine(replyToken, "เกิดข้อผิดพลาดในการบันทึกข้อความ กรุณาลองใหม่อีกครั้งค่ะ")
 				return
 			}
-			replyToLineWithQuickReply(replyToken, "ส่งข้อความถึงนิติบุคคลเรียบร้อยค่ะ แอดมินจะตอบกลับผ่านแชทนี้โดยเร็วที่สุดนะคะ\nสามารถพิมพ์ข้อความเพิ่มเติมต่อได้เลย หรือกด 'เมนู' เพื่อกลับสู่เมนูหลัก", []string{"เมนู"})
 			return
 		}
 	}
