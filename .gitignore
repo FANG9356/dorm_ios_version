@@ -46,6 +46,7 @@ build/
 **/build/
 *.xcloc/
 *.xcloc
+*.ipa
 
 # AI / Agent rules and configs (kept locally on drive, not in git)
 .agents/

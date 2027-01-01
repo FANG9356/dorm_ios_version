@@ -815,3 +815,25 @@
 ### Verification
 - `go vet ./...`, `go test -count=1 ./...`, and `go test -count=1 -race ./handlers ./core` passed (including `TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu` and `TestMessagesAPIThreadsReplyAndRead`).
 - `DormiNetXTests` passed (69/69) on `iPhone 17` Simulator (`iOS 27.2`), and built/installed/launched on physical `iPhone F`.
+
+## 2027-01-01 (Update) - Immediate LINE Contact Flow, Clear Chat, /services Redesign, and Release .ipa
+
+### Added & Changed
+- **LINE Contact Flow (`backend-dorm/handlers/line_bot.go`, `contact_flex.go`)**:
+  - Unified Thai copy to "นิติบุคคล" across contact menu and responses.
+  - Set `bot_state = 'contact_admin'` when tapping "ส่งข้อความถึงนิติบุคคล"; every resident message is saved immediately (`is_submitted = 1`) into `resident_messages` without interrupting auto-replies, and exits `contact_admin` automatically when tapping any other menu command (`การเงิน`, `แจ้งซ่อม`, `ติดต่อ`, `wifi`, `บริการ`, `ประวัติ`, `เมนู`).
+- **Clear Chat & Move-Out Auto-Cleanup (`backend-dorm/handlers/api_messages.go`, `api_users.go`, `line_snapshot.go`)**:
+  - Added `POST /api/messages/clear` to delete all `resident_messages` for a given `line_user_id`.
+  - Filtered `queryResidentThreads` via `INNER JOIN users` excluding `status = 'ย้ายออกแล้ว'` and deleted `resident_messages` on move-out in both `api_users.go` and `line_snapshot.go`.
+- **iOS Clear Chat UI (`DormAppSwift_Sources/DormiNetX/DormiNetX/Views/MessagesTabView.swift`, `Services/APIService.swift`)**:
+  - Aligned `MessagesTabView.swift` with `.padding(.top, 106)`, `.padding(.horizontal, 20)`, and `ManagementSearchField`.
+  - Added `APIService.clearMessages(lineUserID:)` and a destructive trash button with confirmation alert inside `ResidentChatSheet`.
+- **Web Services Editorial Redesign (`backend-dorm/public/services.html`)**:
+  - Replaced heavy stacked cards, image overlay badges, and redundant pill rows with a clean hairline-separated editorial directory, underlined zone tabs, compact category `<select>`, inline navigation/call links, and a 2-column emergency contact list.
+- **Release IPA & Git Tracking (`.gitignore`, `project-tracking/WORK_STATUS.md`, `project-tracking/README.md`)**:
+  - Built Release `DormiNetX.ipa` (13 MB) for free sideloading distribution (SideStore/AltStore/Sideloadly) and added `*.ipa` to `.gitignore`.
+
+### Verification
+- Backend: `go vet ./...`, `go test -count=1 ./...`, and `go test -count=1 -race ./handlers ./core` passed (including `TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu` and `TestMessagesAPIThreadsReplyAndRead`).
+- iOS: `DormiNetXTests` (69/69) passed and installed/launched on physical `iPhone F`.
+- Production: Verified `dormitory.service` (`active`), `/api/system/ping` (`200`), `/api/messages/clear` present in `/opt/dormitory/server_debian`, and `resident_messages` initialized in `tenant_1.db` (`integrity_check = ok`).
