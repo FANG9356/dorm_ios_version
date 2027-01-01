@@ -343,7 +343,7 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 			return
 		}
 		db.Exec("UPDATE users SET bot_state = 'contact_admin' WHERE line_user_id = ?", lineUserID)
-		replyToLineWithFlexMessage(replyToken, "ส่งข้อความถึงนิติบุคคล", buildContactAdminStartFlexMessage())
+		replyToLineWithQuickReply(replyToken, "ยินดีรับเรื่องค่ะ สามารถพิมพ์ข้อความที่ต้องการติดต่อได้เลย เมื่อเรียบร้อยแล้วกดปุ่มด้านล่างนะคะ", []string{"สิ้นสุดการฝากข้อความ"})
 		return
 	}
 
@@ -902,51 +902,6 @@ func replyToLineWithImage(replyToken, text, imageURL string) {
 	resp, err := client.Do(req)
 	if err == nil {
 		resp.Body.Close()
-	}
-}
-
-func buildContactAdminStartFlexMessage() map[string]interface{} {
-	return map[string]interface{}{
-		"type": "bubble",
-		"size": "kilo",
-		"body": map[string]interface{}{
-			"type":   "box",
-			"layout": "vertical",
-			"contents": []map[string]interface{}{
-				{
-					"type":   "text",
-					"text":   "ส่งข้อความถึงนิติบุคคล",
-					"weight": "bold",
-					"color":  "#111827",
-					"size":   "md",
-				},
-				{
-					"type":   "text",
-					"text":   "ยินดีรับเรื่องค่ะ สามารถพิมพ์ข้อความที่ต้องการติดต่อได้เลย เมื่อเรียบร้อยแล้วกดปุ่มด้านล่างนะคะ",
-					"wrap":   true,
-					"color":  "#666666",
-					"size":   "xs",
-					"margin": "md",
-				},
-			},
-		},
-		"footer": map[string]interface{}{
-			"type":   "box",
-			"layout": "vertical",
-			"contents": []map[string]interface{}{
-				{
-					"type":   "button",
-					"style":  "primary",
-					"color":  "#111827",
-					"height": "sm",
-					"action": map[string]interface{}{
-						"type":  "message",
-						"label": "สิ้นสุดการฝากข้อความ",
-						"text":  "สิ้นสุดการฝากข้อความ",
-					},
-				},
-			},
-		},
 	}
 }
 
