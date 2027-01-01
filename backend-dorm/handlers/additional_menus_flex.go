@@ -2,95 +2,111 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
 )
 
 func buildWifiFlexMessage() map[string]interface{} {
-	flexJSON := `{
+	ssid := strings.TrimSpace(os.Getenv("DORM_WIFI_SSID"))
+	if ssid == "" {
+		ssid = "Dorminet"
+	}
+	password := strings.TrimSpace(os.Getenv("DORM_WIFI_PASSWORD"))
+	if password == "" {
+		password = "999999999"
+	}
+
+	wifiPayload := fmt.Sprintf("WIFI:T:WPA;S:%s;P:%s;;", ssid, password)
+	qrURL := SignedLineQRURL(wifiPayload)
+
+	bodyContents := []interface{}{}
+	if qrURL != "" {
+		bodyContents = append(bodyContents,
+			map[string]interface{}{
+				"type":        "image",
+				"url":         qrURL,
+				"size":        "xl",
+				"aspectRatio": "1:1",
+				"aspectMode":  "cover",
+				"align":       "center",
+			},
+			map[string]interface{}{
+				"type":   "text",
+				"text":   "สแกน QR Code เพื่อเชื่อมต่อ",
+				"size":   "xxs",
+				"color":  "#aaaaaa",
+				"align":  "center",
+				"margin": "sm",
+			},
+		)
+	}
+	bodyContents = append(bodyContents, map[string]interface{}{
+		"type":    "box",
+		"layout":  "vertical",
+		"margin":  "lg",
+		"spacing": "sm",
+		"contents": []interface{}{
+			map[string]interface{}{
+				"type":   "box",
+				"layout": "horizontal",
+				"contents": []interface{}{
+					map[string]interface{}{"type": "text", "text": "Network :", "color": "#888888", "size": "sm", "flex": 3, "align": "end"},
+					map[string]interface{}{"type": "filler"},
+					map[string]interface{}{"type": "text", "text": ssid, "wrap": true, "color": "#111111", "size": "sm", "flex": 5, "weight": "bold"},
+				},
+			},
+			map[string]interface{}{
+				"type":   "box",
+				"layout": "horizontal",
+				"contents": []interface{}{
+					map[string]interface{}{"type": "text", "text": "Password :", "color": "#888888", "size": "sm", "flex": 3, "align": "end"},
+					map[string]interface{}{"type": "filler"},
+					map[string]interface{}{"type": "text", "text": password, "wrap": true, "color": "#111111", "size": "sm", "flex": 5, "weight": "bold"},
+				},
+			},
+		},
+	})
+
+	return map[string]interface{}{
 		"type": "bubble",
 		"size": "kilo",
-		"header": {
-			"type": "box",
-			"layout": "vertical",
+		"header": map[string]interface{}{
+			"type":          "box",
+			"layout":        "vertical",
 			"paddingBottom": "none",
-			"contents": [
-				{
-					"type": "text",
-					"text": "Wi-Fi & Internet",
+			"contents": []interface{}{
+				map[string]interface{}{
+					"type":   "text",
+					"text":   "Wi-Fi & Internet",
 					"weight": "bold",
-					"size": "lg",
-					"color": "#111111",
-					"align": "center"
-				}
-			]
-		},
-		"body": {
-			"type": "box",
-			"layout": "vertical",
-			"contents": [
-				{
-					"type": "image",
-					"url": "https://quickchart.io/qr?text=WIFI%3AT%3AWPA%3BS%3ADorminet%3BP%3A999999999%3B%3B&size=300",
-					"size": "xl",
-					"aspectRatio": "1:1",
-					"aspectMode": "cover",
-					"align": "center"
+					"size":   "lg",
+					"color":  "#111111",
+					"align":  "center",
 				},
-				{
-					"type": "text",
-					"text": "สแกน QR Code เพื่อเชื่อมต่อ",
-					"size": "xxs",
-					"color": "#aaaaaa",
-					"align": "center",
-					"margin": "sm"
-				},
-				{
-					"type": "box",
-					"layout": "vertical",
-					"margin": "lg",
-					"spacing": "sm",
-					"contents": [
-						{
-							"type": "box",
-							"layout": "horizontal",
-							"contents": [
-								{ "type": "text", "text": "Network :", "color": "#888888", "size": "sm", "flex": 3, "align": "end" },
-								{ "type": "filler" },
-								{ "type": "text", "text": "Dorminet", "wrap": true, "color": "#111111", "size": "sm", "flex": 5, "weight": "bold" }
-							]
-						},
-						{
-							"type": "box",
-							"layout": "horizontal",
-							"contents": [
-								{ "type": "text", "text": "Password :", "color": "#888888", "size": "sm", "flex": 3, "align": "end" },
-								{ "type": "filler" },
-								{ "type": "text", "text": "999999999", "wrap": true, "color": "#111111", "size": "sm", "flex": 5, "weight": "bold" }
-							]
-						}
-					]
-				}
-			]
+			},
 		},
-		"footer": {
-			"type": "box",
-			"layout": "vertical",
+		"body": map[string]interface{}{
+			"type":     "box",
+			"layout":   "vertical",
+			"contents": bodyContents,
+		},
+		"footer": map[string]interface{}{
+			"type":       "box",
+			"layout":     "vertical",
 			"paddingTop": "none",
-			"contents": [
-				{
-					"type": "text",
-					"text": "พบปัญหาการใช้งาน แจ้งผ่านเมนู 'แจ้งซ่อม'",
-					"wrap": true,
-					"size": "xxs",
+			"contents": []interface{}{
+				map[string]interface{}{
+					"type":  "text",
+					"text":  "พบปัญหาการใช้งาน แจ้งผ่านเมนู 'แจ้งซ่อม'",
+					"wrap":  true,
+					"size":  "xxs",
 					"color": "#bbbbbb",
-					"align": "center"
-				}
-			]
-		}
-	}`
-
-	var contents map[string]interface{}
-	json.Unmarshal([]byte(flexJSON), &contents)
-	return contents
+					"align": "center",
+				},
+			},
+		},
+	}
 }
 
 

@@ -7,12 +7,12 @@ struct PasswordResetService {
 
     init(
         baseURL: String? = nil,
-        transport: @escaping (URLRequest) async throws -> (Data, URLResponse) = {
-            try await URLSession.shared.data(for: $0)
-        }
+        transport: ((URLRequest) async throws -> (Data, URLResponse))? = nil
     ) {
         self.baseURL = baseURL ?? APIService.shared.baseURL
-        self.transport = transport
+        self.transport = transport ?? {
+            try await APIService.shared.urlSession.data(for: $0)
+        }
     }
 
     func requestCode(email: String) async throws -> String? {

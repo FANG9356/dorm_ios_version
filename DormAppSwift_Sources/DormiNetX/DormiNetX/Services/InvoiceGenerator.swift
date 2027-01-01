@@ -1,0 +1,46 @@
+import Foundation
+
+@MainActor
+enum InvoiceGenerator {
+    static func buildPayment(for user: DormUser, month: String, roomType: RoomType?) -> Payment {
+        let payment = Payment(month: month)
+        let rent = roomType?.price ?? 0
+        let isBooking = user.status == "จอง"
+        let moveInMonth = BillingCycle.normalizedMonthKey(String(user.moveInDate.prefix(7))) ?? ""
+        let isMoveInMonth = month == moveInMonth
+        let amount = PaymentAmounts.sum(isBooking ? [user.deposit] : [rent, isMoveInMonth ? user.deposit : 0])
+
+        payment.userId = stableLocalUserID(for: user)
+        payment.roomNumber = user.roomNumber
+        payment.rentFee = isBooking ? 0 : rent
+        payment.depositFee = (isBooking || isMoveInMonth) ? user.deposit : 0
+        payment.waterFee = 0
+        payment.electricFee = 0
+        payment.commonFee = 0
+        payment.lateFee = 0
+        payment.applianceFee = 0
+        payment.amount = amount
+        payment.method = paymentMethodLabel(for: user)
+        payment.slipPath = user.bookingSlips.first ?? ""
+        payment.slipPathArray = user.bookingSlips
+        payment.paymentPlan = isBooking ? "booking" : "monthly"
+        payment.installmentPhase = user.installmentMonths
+        payment.dueDate = BillingCycle.dueDateKey(month: month, moveInDate: user.moveInDate)
+        payment.paymentStatus = "pending"
+        payment.paidAmount = 0
+        payment.paymentDate = ""
+        payment.lastUpdated = Date()
+        payment.isDirty = true
+        return payment
+    }
+
+    static func paymentMethodLabel(for user: DormUser) -> String {
+        let method = user.paymentMethod == "installment"
+            ? String(localized: "ผ่อนชำระ")
+            : (user.paymentMethod == "full_payment" ? String(localized: "ชำระเต็มจำนวน") : String(localized: "รอระบุ"))
+        let channel = user.paymentChannel == "cash"
+            ? String(localized: "เงินสด")
+            : (user.paymentChannel == "bank_transfer" ? String(localized: "โอนผ่านธนาคาร") : String(localized: "ยังไม่ได้ระบุช่องทาง"))
+        return "\(method) • \(channel)"
+    }
+}

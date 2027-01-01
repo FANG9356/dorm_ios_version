@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"database/sql"
 	"dorm_os/handlers"
 	"dorm_os/p2p"
@@ -14,10 +15,12 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -75,6 +78,8 @@ func RunServer() {
 	}
 	http.HandleFunc("/uploads/", handlers.HandleLegacyPublicUploadsDisabled)
 	http.HandleFunc("/line-media/", handlers.HandleSignedLineMedia())
+	http.HandleFunc("/line-qr", handlers.HandleSignedLineQR())
+	http.HandleFunc("/line-qr/", handlers.HandleSignedLineQR())
 
 	InitializeDatabase(db)
 	handlers.InitializeLineIntegration(db)
@@ -133,6 +138,7 @@ func RunServer() {
 	http.HandleFunc("/api/admins/invite/generate", handlers.GenerateInviteTokenHandler(db))
 	http.HandleFunc("/api/admins/invite/register", handlers.RegisterWithInviteHandler(db))
 
+	http.HandleFunc("/api/register/request-otp", handlers.RequestSignupOTPHandler(db))
 	http.HandleFunc("/api/register", handlers.RegisterHandler(db))
 
 	http.HandleFunc("/api/admins/login-qr/generate", handlers.GenerateLoginTokenHandler(db))
@@ -159,15 +165,17 @@ func RunServer() {
 			http.Error(w, `{"error":"System operator required"}`, http.StatusForbidden)
 			return
 		}
-		if r.Method == "POST" {
-			go func() {
-				if _, err := handlers.PerformServerBackup(db, dbPath, "./dorm_data", "./uploads", "./backups_zip"); err != nil {
-					log.Printf("Manual server backup failed: %v", err)
-				}
-			}()
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		if r.Method != "POST" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		go func() {
+			if _, err := handlers.PerformServerBackup(db, dbPath, "./dorm_data", "./uploads", "./backups_zip"); err != nil {
+				log.Printf("Manual server backup failed: %v", err)
+			}
+		}()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
 	http.HandleFunc("/api/system/backup/zip", func(w http.ResponseWriter, r *http.Request) {
@@ -179,16 +187,18 @@ func RunServer() {
 			http.Error(w, `{"error":"System operator required"}`, http.StatusForbidden)
 			return
 		}
-		if r.Method == "GET" {
-			filePath, err := handlers.PerformServerBackup(db, dbPath, "./dorm_data", "./uploads", "./backups_zip")
-			if err != nil {
-				http.Error(w, "Backup generation failed: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "ok", "name": filepath.Base(filePath)})
+		if r.Method != "GET" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		filePath, err := handlers.PerformServerBackup(db, dbPath, "./dorm_data", "./uploads", "./backups_zip")
+		if err != nil {
+			http.Error(w, "Backup generation failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "name": filepath.Base(filePath)})
 	})
 
 	http.HandleFunc("/api/system/backups", func(w http.ResponseWriter, r *http.Request) {
@@ -256,6 +266,7 @@ func RunServer() {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	})
 
 	http.HandleFunc("/api/system/backups/open-folder", func(w http.ResponseWriter, r *http.Request) {
@@ -267,32 +278,38 @@ func RunServer() {
 			http.Error(w, `{"error":"System operator required"}`, http.StatusForbidden)
 			return
 		}
-		if r.Method == "GET" {
-			absPath, err := filepath.Abs("./backups_zip")
-			if err != nil {
-				http.Error(w, "Cannot get absolute path", http.StatusInternalServerError)
-				return
-			}
-
-			var cmd *exec.Cmd
-			switch runtime.GOOS {
-			case "darwin":
-				cmd = exec.Command("open", absPath)
-			case "windows":
-				cmd = exec.Command("explorer", absPath)
-			default: // "linux", "freebsd", "openbsd", "netbsd"
-				cmd = exec.Command("xdg-open", absPath)
-			}
-
-			if err := cmd.Start(); err != nil {
-				http.Error(w, "Failed to open folder: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-			go func() { _ = cmd.Wait() }()
-
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "ok", "path": absPath})
+		if r.Method != "GET" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		if runtime.GOOS == "linux" && !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_LOCAL_FOLDER_OPEN")), "true") {
+			http.Error(w, `{"error":"Local folder open is disabled in headless environments"}`, http.StatusNotImplemented)
+			return
+		}
+		absPath, err := filepath.Abs("./backups_zip")
+		if err != nil {
+			http.Error(w, "Cannot get absolute path", http.StatusInternalServerError)
+			return
+		}
+
+		var cmd *exec.Cmd
+		switch runtime.GOOS {
+		case "darwin":
+			cmd = exec.Command("open", absPath)
+		case "windows":
+			cmd = exec.Command("explorer", absPath)
+		default: // "linux", "freebsd", "openbsd", "netbsd"
+			cmd = exec.Command("xdg-open", absPath)
+		}
+
+		if err := cmd.Start(); err != nil {
+			http.Error(w, "Failed to open folder: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		go func() { _ = cmd.Wait() }()
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "path": absPath})
 	})
 
 	http.HandleFunc("/api/system/backups/all", func(w http.ResponseWriter, r *http.Request) {
@@ -304,16 +321,18 @@ func RunServer() {
 			http.Error(w, `{"error":"System operator required"}`, http.StatusForbidden)
 			return
 		}
-		if r.Method == "DELETE" {
-			os.RemoveAll("./backups_zip")
-			if err := os.MkdirAll("./backups_zip", 0700); err != nil {
-				http.Error(w, "Delete failed: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			db.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('Backup Delete All', ?, ?)", "ลบไฟล์สำรองข้อมูลทั้งหมดในระบบ", time.Now().Format("2006-01-02 15:04:05"))
-			w.WriteHeader(http.StatusOK)
+		if r.Method != "DELETE" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		os.RemoveAll("./backups_zip")
+		if err := os.MkdirAll("./backups_zip", 0700); err != nil {
+			http.Error(w, "Delete failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		db.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('Backup Delete All', ?, ?)", "ลบไฟล์สำรองข้อมูลทั้งหมดในระบบ", time.Now().Format("2006-01-02 15:04:05"))
+		w.WriteHeader(http.StatusOK)
 	})
 
 	http.HandleFunc("/api/system/backups/download", func(w http.ResponseWriter, r *http.Request) {
@@ -325,25 +344,27 @@ func RunServer() {
 			http.Error(w, `{"error":"System operator required"}`, http.StatusForbidden)
 			return
 		}
-		if r.Method == "GET" {
-			name := r.URL.Query().Get("name")
-			if name == "" {
-				http.Error(w, "Missing name", http.StatusBadRequest)
-				return
-			}
-			if !utils.IsSafeBackupName(name) {
-				http.Error(w, "Invalid name", http.StatusBadRequest)
-				return
-			}
-			filePath := filepath.Join("./backups_zip", name)
-			if _, err := os.Stat(filePath); os.IsNotExist(err) {
-				http.Error(w, "Backup not found", http.StatusNotFound)
-				return
-			}
-			w.Header().Set("Content-Type", "application/zip")
-			w.Header().Set("Content-Disposition", "attachment; filename="+name)
-			http.ServeFile(w, r, filePath)
+		if r.Method != "GET" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
+		name := r.URL.Query().Get("name")
+		if name == "" {
+			http.Error(w, "Missing name", http.StatusBadRequest)
+			return
+		}
+		if !utils.IsSafeBackupName(name) {
+			http.Error(w, "Invalid name", http.StatusBadRequest)
+			return
+		}
+		filePath := filepath.Join("./backups_zip", name)
+		if _, err := os.Stat(filePath); os.IsNotExist(err) {
+			http.Error(w, "Backup not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", "attachment; filename="+name)
+		http.ServeFile(w, r, filePath)
 	})
 
 	http.HandleFunc("/api/system/restore/zip", func(w http.ResponseWriter, r *http.Request) {
@@ -395,50 +416,7 @@ func RunServer() {
 		http.Error(w, `{"error":"Online server restore is disabled; validate the archive and restore during a maintenance window"}`, http.StatusNotImplemented)
 	})
 
-	http.HandleFunc("/api/system/reset", func(w http.ResponseWriter, r *http.Request) {
-		utils.EnableCORS(w)
-		if r.Method == "OPTIONS" {
-			return
-		}
-		if r.Method != "POST" {
-			return
-		}
-		// Only the account owner can reset the entire system.
-		if !handlers.IsSuperadmin(r) {
-			http.Error(w, `{"error": "Unauthorized: Superadmin role required"}`, http.StatusForbidden)
-			return
-		}
-		tenantDB, err := handlers.RequestTenantDB(r, db)
-		if err != nil {
-			http.Error(w, "Tenant database unavailable", http.StatusInternalServerError)
-			return
-		}
-		tx, err := tenantDB.Begin()
-		if err != nil {
-			http.Error(w, "Database error", http.StatusInternalServerError)
-			return
-		}
-		defer utils.RollbackOnErr(tx, &err)
-
-		tables := []string{"payments", "users", "rooms", "room_types", "deposit_refunds", "room_conditions", "maintenances", "system_logs"}
-		for _, table := range tables {
-			if _, err = tx.Exec("DELETE FROM " + table); err != nil {
-				http.Error(w, "Reset failed", http.StatusInternalServerError)
-				return
-			}
-		}
-		tx.Exec("DELETE FROM sqlite_sequence")
-		if _, err = tx.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('System Reset', 'ล้างข้อมูลโครงสร้างระบบทั้งหมด', ?)", time.Now().Format("2006-01-02 15:04:05")); err != nil {
-			http.Error(w, "Reset failed", http.StatusInternalServerError)
-			return
-		}
-		if err = tx.Commit(); err != nil {
-			http.Error(w, "Reset failed", http.StatusInternalServerError)
-			return
-		}
-
-		w.WriteHeader(http.StatusOK)
-	})
+	http.HandleFunc("/api/system/reset", systemResetHandler(db))
 
 	setupLiffHandler()
 	setupStaticHandler()
@@ -459,17 +437,23 @@ func RunServer() {
 		proxy.ServeHTTP(w, outReq)
 	})
 
+	listenHost := strings.TrimSpace(os.Getenv("LISTEN_HOST"))
+	if listenHost == "" {
+		listenHost = "127.0.0.1"
+	}
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "4282"
 	}
 
-	fmt.Println("DormiNet Server Online: Core Module Ready (HTTP: " + port + ")")
+	addr := listenHost + ":" + port
+	fmt.Println("DormiNet Server Online: Core Module Ready (HTTP: " + addr + ")")
 
 	handler := handlers.AuthMiddleware(db, http.DefaultServeMux)
 
 	srv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
@@ -477,14 +461,111 @@ func RunServer() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	if os.Getenv("ENABLE_HTTPS") == "true" {
-		fmt.Println("[SECURITY] HTTPS is ENABLED. Booting secure server...")
-		if err := utils.EnsureTLSCerts("cert.pem", "key.pem"); err != nil {
-			log.Fatalf("Failed to initialize SSL certs: %v", err)
+	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		var listenErr error
+		if os.Getenv("ENABLE_HTTPS") == "true" {
+			fmt.Println("[SECURITY] HTTPS is ENABLED. Booting secure server...")
+			if certErr := utils.EnsureTLSCerts("cert.pem", "key.pem"); certErr != nil {
+				errCh <- fmt.Errorf("failed to initialize SSL certs: %w", certErr)
+				return
+			}
+			listenErr = srv.ListenAndServeTLS("cert.pem", "key.pem")
+		} else {
+			listenErr = srv.ListenAndServe()
 		}
-		log.Fatal(srv.ListenAndServeTLS("cert.pem", "key.pem"))
-	} else {
-		log.Fatal(srv.ListenAndServe())
+		if listenErr != nil && listenErr != http.ErrServerClosed {
+			errCh <- listenErr
+		}
+		close(errCh)
+	}()
+
+	select {
+	case listenErr := <-errCh:
+		if listenErr != nil {
+			log.Fatal(listenErr)
+		}
+	case <-stopCtx.Done():
+		log.Println("Shutdown signal received, gracefully stopping server...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+			log.Printf("Server shutdown error: %v", shutdownErr)
+		}
+		handlers.CloseAllTenantDBs()
+	}
+}
+
+func systemResetHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		utils.EnableCORS(w)
+		if r.Method == "OPTIONS" {
+			return
+		}
+		if r.Method != "POST" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// Only the account owner can reset the entire system.
+		if !handlers.IsSuperadmin(r) {
+			http.Error(w, `{"error": "Unauthorized: Superadmin role required"}`, http.StatusForbidden)
+			return
+		}
+		accountID, accErr := handlers.ResolveRequestAccountID(db, r)
+		if accErr != nil || accountID <= 0 {
+			http.Error(w, "Account unavailable", http.StatusForbidden)
+			return
+		}
+		tenantDB, err := handlers.RequestTenantDB(r, db)
+		if err != nil {
+			http.Error(w, "Tenant database unavailable", http.StatusForbidden)
+			return
+		}
+		tx, err := tenantDB.Begin()
+		if err != nil {
+			http.Error(w, "Database error", http.StatusInternalServerError)
+			return
+		}
+		defer utils.RollbackOnErr(tx, &err)
+
+		tables := []string{"payments", "users", "rooms", "room_types", "deposit_refunds", "room_conditions", "maintenances", "system_logs", "financial_audits"}
+		for _, table := range tables {
+			if _, err = tx.Exec("DELETE FROM " + table); err != nil {
+				http.Error(w, "Reset failed", http.StatusInternalServerError)
+				return
+			}
+		}
+		_, _ = tx.Exec("DELETE FROM line_notification_outbox")
+		_, _ = tx.Exec("DELETE FROM sqlite_sequence")
+		if _, err = tx.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('System Reset', 'ล้างข้อมูลโครงสร้างระบบทั้งหมด', ?)", time.Now().Format("2006-01-02 15:04:05")); err != nil {
+			http.Error(w, "Reset failed", http.StatusInternalServerError)
+			return
+		}
+		if err = tx.Commit(); err != nil {
+			http.Error(w, "Reset failed", http.StatusInternalServerError)
+			return
+		}
+
+		// Clean tenant-scoped sync, LINE, and media ownership rows in master DB.
+		masterTx, masterErr := db.Begin()
+		if masterErr == nil {
+			for _, masterTable := range []string{"sync_snapshots", "line_links", "line_delivery_logs", "line_notification_outbox", "media_objects"} {
+				if _, execErr := masterTx.Exec("DELETE FROM "+masterTable+" WHERE account_id = ?", accountID); execErr != nil {
+					if !strings.Contains(strings.ToLower(execErr.Error()), "no such table") {
+						log.Printf("[System Reset] failed clearing %s for account %d: %v", masterTable, accountID, execErr)
+					}
+				}
+			}
+			if commitErr := masterTx.Commit(); commitErr != nil {
+				_ = masterTx.Rollback()
+				log.Printf("[System Reset] master cleanup commit failed for account %d: %v", accountID, commitErr)
+			}
+		}
+
+		w.WriteHeader(http.StatusOK)
 	}
 }
 
@@ -529,25 +610,33 @@ func setupStaticHandler() {
 	})
 }
 
+func execMigration(db *sql.DB, stmt string) {
+	if _, err := db.Exec(stmt); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+			log.Printf("[Schema Migration] error executing %q: %v", stmt, err)
+		}
+	}
+}
+
 func InitializeDatabase(db *sql.DB) {
 	// Master Database: Only stores Auth (admins, password_resets, etc.)
 
-	// [เพิ่มใหม่] ตารางสำหรับแอดมินและรีเซ็ตรหัสผ่าน
-	db.Exec(`CREATE TABLE IF NOT EXISTS admins (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password TEXT, role TEXT DEFAULT 'services', profile_image TEXT DEFAULT '')`)
+	execMigration(db, `CREATE TABLE IF NOT EXISTS admins (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password TEXT, role TEXT DEFAULT 'services', profile_image TEXT DEFAULT '')`)
 	// Migrate existing admins table
-	db.Exec(`ALTER TABLE admins ADD COLUMN profile_image TEXT DEFAULT ''`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN last_active DATETIME`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN role TEXT DEFAULT 'services'`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN email TEXT`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN must_change_password INTEGER DEFAULT 0`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN line_user_id TEXT DEFAULT ''`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN backup_email TEXT DEFAULT ''`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN promptpay_id TEXT DEFAULT ''`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN dorm_code TEXT DEFAULT ''`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN payment_type TEXT DEFAULT 'promptpay'`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN bank_account TEXT DEFAULT ''`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN account_name TEXT DEFAULT ''`)
-	db.Exec(`ALTER TABLE admins ADD COLUMN apns_token TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN profile_image TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN last_active DATETIME`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN role TEXT DEFAULT 'services'`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN email TEXT`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN must_change_password INTEGER DEFAULT 0`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN line_user_id TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN backup_email TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN promptpay_id TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN dorm_code TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN payment_type TEXT DEFAULT 'promptpay'`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN bank_account TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN account_name TEXT DEFAULT ''`)
+	execMigration(db, `ALTER TABLE admins ADD COLUMN apns_token TEXT DEFAULT ''`)
+	execMigration(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_superadmin_email ON admins(LOWER(TRIM(email))) WHERE role = 'superadmin'`)
 
 	// Populate missing dorm_code for superadmins
 	rows, err := db.Query("SELECT id FROM admins WHERE role = 'superadmin' AND dorm_code = ''")
@@ -574,7 +663,7 @@ func InitializeDatabase(db *sql.DB) {
 			}
 		}
 	}
-	db.Exec(`CREATE TABLE IF NOT EXISTS password_resets (
+	execMigration(db, `CREATE TABLE IF NOT EXISTS password_resets (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		email TEXT,
 		token TEXT,
@@ -583,18 +672,28 @@ func InitializeDatabase(db *sql.DB) {
 	// One active OTP per normalized email. Remove legacy duplicates before
 	// enforcing the invariant so concurrent requests cannot leave many valid
 	// reset codes for one account.
-	db.Exec(`DELETE FROM password_resets
+	execMigration(db, `DELETE FROM password_resets
 		WHERE id NOT IN (SELECT MAX(id) FROM password_resets GROUP BY LOWER(email))`)
-	db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_password_resets_email
+	execMigration(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_password_resets_email
 		ON password_resets(email COLLATE NOCASE)`)
 
-	db.Exec(`CREATE TABLE IF NOT EXISTS sessions (
+	execMigration(db, `CREATE TABLE IF NOT EXISTS signup_verifications (
+		email TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		password_hash TEXT NOT NULL,
+		otp_hash TEXT NOT NULL,
+		ref_code TEXT NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		expires_at TEXT NOT NULL
+	)`)
+
+	execMigration(db, `CREATE TABLE IF NOT EXISTS sessions (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		admin_id INTEGER,
 		token TEXT UNIQUE,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	)`)
-	db.Exec(`CREATE TABLE IF NOT EXISTS auth_rate_limits (
+	execMigration(db, `CREATE TABLE IF NOT EXISTS auth_rate_limits (
 		scope TEXT NOT NULL,
 		identifier TEXT NOT NULL,
 		attempts INTEGER NOT NULL,
@@ -602,7 +701,7 @@ func InitializeDatabase(db *sql.DB) {
 		PRIMARY KEY (scope, identifier)
 	)`)
 
-	db.Exec(`CREATE TABLE IF NOT EXISTS sync_snapshots (
+	execMigration(db, `CREATE TABLE IF NOT EXISTS sync_snapshots (
 		snapshot_id TEXT PRIMARY KEY,
 		account_id INTEGER NOT NULL,
 		version INTEGER NOT NULL,
@@ -614,15 +713,15 @@ func InitializeDatabase(db *sql.DB) {
 		created_by_admin_id INTEGER NOT NULL,
 		UNIQUE(account_id, version)
 	)`)
-	db.Exec(`CREATE INDEX IF NOT EXISTS idx_sync_snapshots_latest ON sync_snapshots (account_id, version DESC)`)
-	db.Exec(`CREATE TABLE IF NOT EXISTS one_time_tokens (
+	execMigration(db, `CREATE INDEX IF NOT EXISTS idx_sync_snapshots_latest ON sync_snapshots (account_id, version DESC)`)
+	execMigration(db, `CREATE TABLE IF NOT EXISTS one_time_tokens (
 		jti TEXT PRIMARY KEY,
 		purpose TEXT NOT NULL,
 		admin_id INTEGER NOT NULL,
 		expires_at TEXT NOT NULL,
 		consumed_at TEXT
 	)`)
-	db.Exec(`CREATE TABLE IF NOT EXISTS media_objects (
+	execMigration(db, `CREATE TABLE IF NOT EXISTS media_objects (
 		filename TEXT PRIMARY KEY,
 		account_id INTEGER NOT NULL,
 		created_at TEXT NOT NULL

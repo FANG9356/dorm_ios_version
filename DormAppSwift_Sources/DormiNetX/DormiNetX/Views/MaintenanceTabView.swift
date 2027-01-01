@@ -24,28 +24,32 @@ enum MaintenanceWorkflow {
     }
 
     static func canTransition(from originalStatus: String, to newStatus: String, hasCost: Bool) -> Bool {
-        if originalStatus == newStatus { return true }
-        if originalStatus == "ปฏิเสธค่าใช้จ่าย" { return false }
+        let original = originalStatus.isEmpty ? "รอดำเนินการ" : originalStatus
+        let next = newStatus.isEmpty ? "รอดำเนินการ" : newStatus
+        if original == next { return true }
+        if original == "ปฏิเสธค่าใช้จ่าย" { return false }
+        if original == "รออนุมัติค่าใช้จ่าย" && next == "กำลังติดต่อช่าง" {
+            return true
+        }
         let flow = statuses(hasCost: hasCost)
-        let original = originalStatus.isEmpty ? flow[0] : originalStatus
         guard let currentIndex = flow.firstIndex(of: original),
-              let newIndex = flow.firstIndex(of: newStatus) else {
+              let newIndex = flow.firstIndex(of: next) else {
             return false
         }
 
         // Quote approval and the transition to payment are performed by LINE.
         if hasCost {
-            if originalStatus == "รออนุมัติค่าใช้จ่าย" {
-                return newStatus == "กำลังติดต่อช่าง" // Can return for edit
+            if original == "รออนุมัติค่าใช้จ่าย" {
+                return next == "กำลังติดต่อช่าง" // Can return for edit
             }
-            if originalStatus == "รอตรวจสอบชำระเงิน" {
-                return newStatus == "กำลังซ่อม"
+            if original == "รอตรวจสอบชำระเงิน" {
+                return next == "กำลังซ่อม"
             }
             if currentIndex < 2 && newIndex > 2 {
                 return false // Cannot skip quote approval
             }
         }
-        return newIndex > currentIndex || (newIndex - currentIndex == 1)
+        return newIndex == currentIndex + 1
     }
 }
 
@@ -171,6 +175,7 @@ struct MaintenanceTabView: View {
                 maintenance.slipPath = draft.slipPath
                 maintenance.issueImage = draft.issueImage
                 maintenance.quoteApprovedAt = draft.quoteApprovedAt
+                maintenance.reportedAt = draft.reportedAt
                 maintenance.resolvedAt = draft.resolvedAt
                 maintenance.lastUpdated = Date()
                 maintenance.isDirty = true
@@ -294,6 +299,7 @@ private struct MaintenanceRow: View {
         }
         .buttonStyle(.plain)
         .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .accessibilityIdentifier("MaintenanceRow")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("ห้อง \(maintenance.roomNumber), \(maintenance.issue), สถานะ \(status)")
         .accessibilityHint("แตะเพื่อดูรายละเอียดและแก้ไข")
@@ -374,6 +380,7 @@ private struct MaintenanceEditor: View {
     @State private var issueImage: String
     @State private var quoteApprovedAt: String
     @State private var reportedAt: String
+    @State private var resolvedAt: String
     @State private var hasCost: Bool
     @State private var selectedDetent: PresentationDetent = .large
     @State private var showingDeleteConfirmation = false
@@ -397,12 +404,13 @@ private struct MaintenanceEditor: View {
         _roomNumber = State(initialValue: maintenance?.roomNumber ?? rooms.first?.roomNumber ?? "")
         _issue = State(initialValue: maintenance?.issue ?? "")
         _status = State(initialValue: maintenance?.status.isEmpty == false ? maintenance?.status ?? "รอดำเนินการ" : "รอดำเนินการ")
-        _cost = State(initialValue: maintenance.map { String(format: "%.0f", $0.cost) } ?? "")
+        _cost = State(initialValue: maintenance.map { $0.cost > 0 ? PaymentAmounts.input($0.cost) : "" } ?? "")
         _paymentMethod = State(initialValue: maintenance?.paymentMethod ?? "")
         _slipPath = State(initialValue: maintenance?.slipPath ?? "")
         _issueImage = State(initialValue: maintenance?.issueImage ?? "")
         _quoteApprovedAt = State(initialValue: maintenance?.quoteApprovedAt ?? "")
         _reportedAt = State(initialValue: maintenance?.reportedAt ?? "")
+        _resolvedAt = State(initialValue: maintenance?.resolvedAt ?? "")
         let initialCost = maintenance?.cost ?? 0
         let initialStatus = maintenance?.status ?? ""
         _hasCost = State(initialValue: initialCost > 0 || ["รออนุมัติค่าใช้จ่าย", "ปฏิเสธค่าใช้จ่าย", "รอตรวจสอบชำระเงิน"].contains(initialStatus))
@@ -444,6 +452,7 @@ private struct MaintenanceEditor: View {
                                         .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
                                 }
                                 .limitedText($issue, maxLength: 300)
+                                .accessibilityIdentifier("MaintenanceIssueField")
                         }
                     }
 
@@ -489,8 +498,20 @@ private struct MaintenanceEditor: View {
                             if !newValue {
                                 cost = ""
                                 paymentMethod = ""
-                            } else if status == "รอดำเนินการ" || status == "กำลังติดต่อช่าง" {
-                                status = "รออนุมัติค่าใช้จ่าย"
+                                let nonCostFlow = MaintenanceWorkflow.statuses(hasCost: false)
+                                if !nonCostFlow.contains(status) {
+                                    status = nonCostFlow.contains(originalStatus)
+                                        ? originalStatus
+                                        : (nonCostFlow.contains("กำลังติดต่อช่าง") ? "กำลังติดต่อช่าง" : (nonCostFlow.first ?? "รอดำเนินการ"))
+                                }
+                            } else {
+                                let costFlow = MaintenanceWorkflow.statuses(hasCost: true)
+                                if !costFlow.contains(status) {
+                                    status = costFlow.first ?? "รอดำเนินการ"
+                                }
+                                if status == "กำลังติดต่อช่าง" && MaintenanceWorkflow.canTransition(from: originalStatus, to: "รออนุมัติค่าใช้จ่าย", hasCost: true) {
+                                    status = "รออนุมัติค่าใช้จ่าย"
+                                }
                             }
                         }
 
@@ -592,14 +613,17 @@ private struct MaintenanceEditor: View {
                         item.slipPath = clean(slipPath)
                         item.issueImage = clean(issueImage)
                         item.quoteApprovedAt = status == "รออนุมัติค่าใช้จ่าย" && originalStatus != status ? "" : quoteApprovedAt
-                        item.reportedAt = currentDateTimeString()
+                        item.reportedAt = reportedAt.isEmpty ? currentDateTimeString() : reportedAt
                         if status == "เสร็จสิ้น" {
-                            item.resolvedAt = currentDateTimeString()
+                            item.resolvedAt = (originalStatus == "เสร็จสิ้น" && !resolvedAt.isEmpty) ? resolvedAt : currentDateTimeString()
+                        } else {
+                            item.resolvedAt = ""
                         }
                         onSave(item)
                         dismiss()
                     }
                     .font(.custom("SukhumvitSet-Bold", size: 16))
+                    .accessibilityIdentifier("SaveMaintenanceButton")
                     .disabled(
                         clean(roomNumber).isEmpty ||
                         clean(issue).isEmpty ||
@@ -652,6 +676,7 @@ private struct MaintenanceEditor: View {
                 .padding(.horizontal, 16)
                 .frame(minHeight: 58)
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .accessibilityIdentifier("MaintenanceRoomField")
         } else {
             Menu {
                 ForEach(rooms) { room in
@@ -686,6 +711,7 @@ private struct MaintenanceEditor: View {
                 .frame(minHeight: 62)
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
+            .accessibilityIdentifier("MaintenanceRoomField")
         }
     }
 
@@ -934,13 +960,13 @@ private struct MaintenanceEvidenceView: View {
     }
 }
 
-private struct MaintenanceEvidencePreview: Identifiable {
+struct MaintenanceEvidencePreview: Identifiable {
     let id = UUID()
     let title: String
     let image: UIImage
 }
 
-private struct MaintenanceImageViewer: View {
+struct MaintenanceImageViewer: View {
     @Environment(\.dismiss) private var dismiss
     let item: MaintenanceEvidencePreview
     @State private var scale: CGFloat = 1

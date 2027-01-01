@@ -34,6 +34,8 @@ struct LoginView: View {
     @FocusState private var isPasscodeFocused: Bool
     
     @State private var savedAccounts: [SavedAccount] = []
+    @State private var pendingForcePasswordChange: ForcePasswordChangeContext?
+    @State private var pendingSignupOTP: SignupOTPContext?
     @Environment(\.colorScheme) var colorScheme
     
     // Controls fade-in
@@ -152,6 +154,7 @@ struct LoginView: View {
                                         .disableAutocorrection(true)
                                         .foregroundColor(.primary)
                                         .limitedText($password, maxLength: 64, trimNewlines: true)
+                                        .accessibilityIdentifier("PasswordField")
                                 } else {
                                     SecureField("รหัสผ่าน", text: $password)
                                         .font(.custom("SukhumvitSet-Medium", size: 16))
@@ -475,8 +478,7 @@ struct LoginView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.95)))
                 }
             }
-            .opacity(isScreenReady ? 1.0 : 0.0) // 💡 ควบคุมให้ทุกอย่างเฟดเข้า/ออกพร้อมกันทั้งหมด
-            .dismissKeyboardOnTap()
+            .opacity(isScreenReady ? 1.0 : 0.0) // Control synchronized fade-in/out
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.8), value: showingPasscodeModal)
         .onAppear {
@@ -513,6 +515,27 @@ struct LoginView: View {
             Button("ตกลง", role: .cancel) {}
         } message: {
             Text("กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่")
+        }
+        .sheet(item: $pendingForcePasswordChange) { context in
+            ForcePasswordChangeSheet(context: context) { effectiveUsername, returnedName in
+                email = effectiveUsername
+                password = ""
+                finalizeLoginSuccess(
+                    loginIdentifier: effectiveUsername,
+                    returnedName: returnedName,
+                    bypassPasscode: false
+                )
+            }
+        }
+        .sheet(item: $pendingSignupOTP) { context in
+            SignupOTPVerificationSheet(context: context) { returnedName in
+                let resolvedName = (returnedName?.isEmpty == false ? returnedName! : context.name)
+                finalizeLoginSuccess(
+                    loginIdentifier: context.email,
+                    returnedName: resolvedName,
+                    bypassPasscode: true
+                )
+            }
         }
     }
     
@@ -603,59 +626,76 @@ struct LoginView: View {
         
         isLoading = true
         clearError()
-        
+
         do {
-            let success: Bool
-            let returnedName: String?
-            
-            var backendErrorMsg: String? = nil
-            
             if isSignUpMode {
-                let result = try await APIService.shared.register(name: name, email: email, password: password)
-                success = result.0
-                returnedName = result.1
-                backendErrorMsg = result.2
-            } else {
-                let result = try await APIService.shared.login(email: email, password: password)
-                success = result.0
-                returnedName = result.1
-            }
-            
-            if success {
-                await MainActor.run {
-                    userEmail = email
-                    if let fetchedName = returnedName, !fetchedName.isEmpty {
-                        userName = fetchedName
-                    } else if isSignUpMode {
-                        userName = name
-                    } else if userName.isEmpty {
-                        userName = String(email.split(separator: "@").first ?? "ผู้ใช้")
-                    }
-                    
-                    if securityTokenEnabled && !isSignUpMode {
-                        passcodeInput = ""
-                        passcodeError = nil
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
-                            showingPasscodeModal = true
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                isPasscodeFocused = true
-                            }
-                        }
-                    } else {
-                        completeLoginTransition(shouldSaveAccount: true)
-                    }
+                let otpResult = try await APIService.shared.requestSignupOTP(
+                    name: name,
+                    email: email,
+                    password: password
+                )
+                if otpResult.success {
+                    pendingSignupOTP = SignupOTPContext(
+                        name: name,
+                        email: email,
+                        password: password,
+                        refCode: otpResult.refCode
+                    )
+                } else {
+                    showError(otpResult.errorMessage ?? "สมัครบัญชีไม่สำเร็จ")
                 }
             } else {
-                showError(isSignUpMode ? (backendErrorMsg ?? "สมัครบัญชีไม่สำเร็จ") : "เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบอีเมลและรหัสผ่าน")
+                let result = try await APIService.shared.loginWithResult(email: email, password: password)
+                switch result {
+                case .success(let returnedName):
+                    finalizeLoginSuccess(
+                        loginIdentifier: email,
+                        returnedName: returnedName,
+                        bypassPasscode: false
+                    )
+                case .requirePasswordChange(let username, let role, let resolvedEmail):
+                    pendingForcePasswordChange = ForcePasswordChangeContext(
+                        username: username,
+                        role: role,
+                        email: resolvedEmail,
+                        oldPassword: password
+                    )
+                case .failure(let message):
+                    showError(message ?? "เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบอีเมลและรหัสผ่าน")
+                }
             }
         } catch {
             showError("เกิดปัญหาเครือข่าย หรือเซิร์ฟเวอร์ไม่ตอบสนอง")
             print("Auth Error: \(error)")
         }
-        
+
         isLoading = false
+    }
+
+    private func finalizeLoginSuccess(loginIdentifier: String, returnedName: String?, bypassPasscode: Bool) {
+        userEmail = loginIdentifier
+        if let fetchedName = returnedName, !fetchedName.isEmpty {
+            userName = fetchedName
+        } else if isSignUpMode && !name.isEmpty {
+            userName = name
+        } else if userName.isEmpty {
+            userName = String(loginIdentifier.split(separator: "@").first ?? "ผู้ใช้")
+        }
+
+        if securityTokenEnabled && !bypassPasscode {
+            passcodeInput = ""
+            passcodeError = nil
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+                showingPasscodeModal = true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isPasscodeFocused = true
+                }
+            }
+        } else {
+            completeLoginTransition(shouldSaveAccount: true)
+        }
     }
     
     private func handleForgotPassword() async {
@@ -736,7 +776,7 @@ struct LoginView: View {
             showError("ไม่พบเซสชันที่บันทึกไว้ กรุณาเข้าสู่ระบบใหม่")
             return
         }
-        guard APIService.shared.localSessionAccountID(token: token) != nil else {
+        guard APIService.shared.localSessionAccountID(token: token, fallbackAccountID: account.adminID) != nil else {
             showError(CredentialError.expiredSession.localizedDescription)
             return
         }
@@ -763,7 +803,7 @@ struct LoginView: View {
     private func restoreSavedAccount(_ account: SavedAccount, token: String) throws {
         let targetAccountID = account.adminID
         try APIService.shared.restoreSession(token: token, email: account.email, fallbackRole: account.role, fallbackAccountID: targetAccountID)
-        if let resolvedAccountID = APIService.shared.localSessionAccountID(token: token), resolvedAccountID > 0 {
+        if let resolvedAccountID = APIService.shared.localSessionAccountID(token: token, fallbackAccountID: targetAccountID), resolvedAccountID > 0 {
             UserDefaults.standard.set(resolvedAccountID, forKey: "adminID")
         } else if let targetAccountID, targetAccountID > 0 {
             UserDefaults.standard.set(targetAccountID, forKey: "adminID")
@@ -834,4 +874,330 @@ struct SavedAccount: Identifiable, Codable {
     var token: String?
     var role: String?
     var adminID: Int?
+}
+
+private struct ForcePasswordChangeContext: Identifiable {
+    let id = UUID()
+    let username: String
+    let role: String
+    let email: String
+    let oldPassword: String
+}
+
+private struct SignupOTPContext: Identifiable {
+    let id = UUID()
+    let name: String
+    let email: String
+    let password: String
+    let refCode: String?
+}
+
+private struct ForcePasswordChangeSheet: View {
+    let context: ForcePasswordChangeContext
+    let onCompleted: (String, String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var newUsername = ""
+    @State private var newPassword = ""
+    @State private var confirmPassword = ""
+    @State private var showNewPassword = false
+    @State private var showConfirmPassword = false
+    @State private var isBusy = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("บัญชีผู้ใช้งาน") {
+                    LabeledContent("ชื่อผู้ใช้", value: context.username)
+                    if !context.email.isEmpty {
+                        LabeledContent("อีเมล", value: context.email)
+                    }
+                    LabeledContent("ระดับสิทธิ์", value: context.role)
+                }
+
+                Section("ตั้งรหัสผ่านใหม่") {
+                    TextField("ชื่อผู้ใช้ใหม่ (ไม่บังคับ)", text: $newUsername)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .limitedText($newUsername, maxLength: 60, trimNewlines: true)
+
+                    HStack {
+                        if showNewPassword {
+                            TextField("รหัสผ่านใหม่อย่างน้อย 8 ตัวอักษร", text: $newPassword)
+                                .keyboardType(.asciiCapable)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .textContentType(.newPassword)
+                                .limitedText($newPassword, maxLength: 64, trimNewlines: true)
+                                .accessibilityIdentifier("ForceNewPasswordField")
+                        } else {
+                            SecureField("รหัสผ่านใหม่อย่างน้อย 8 ตัวอักษร", text: $newPassword)
+                                .keyboardType(.asciiCapable)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .textContentType(.newPassword)
+                                .limitedText($newPassword, maxLength: 64, trimNewlines: true)
+                                .accessibilityIdentifier("ForceNewPasswordField")
+                        }
+
+                        Button {
+                            showNewPassword.toggle()
+                        } label: {
+                            Image(systemName: showNewPassword ? "eye.slash.fill" : "eye.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("ToggleForceNewPasswordButton")
+                    }
+
+                    HStack {
+                        if showConfirmPassword {
+                            TextField("ยืนยันรหัสผ่านใหม่", text: $confirmPassword)
+                                .keyboardType(.asciiCapable)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .textContentType(.newPassword)
+                                .limitedText($confirmPassword, maxLength: 64, trimNewlines: true)
+                                .accessibilityIdentifier("ForceConfirmPasswordField")
+                        } else {
+                            SecureField("ยืนยันรหัสผ่านใหม่", text: $confirmPassword)
+                                .keyboardType(.asciiCapable)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .textContentType(.newPassword)
+                                .limitedText($confirmPassword, maxLength: 64, trimNewlines: true)
+                                .accessibilityIdentifier("ForceConfirmPasswordField")
+                        }
+
+                        Button {
+                            showConfirmPassword.toggle()
+                        } label: {
+                            Image(systemName: showConfirmPassword ? "eye.slash.fill" : "eye.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("ToggleForceConfirmPasswordButton")
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(LocalizedStringKey(errorMessage))
+                            .foregroundStyle(.red)
+                            .font(.custom("SukhumvitSet-Medium", size: 13))
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isBusy { ProgressView() }
+                            Text(isBusy ? LocalizedStringKey("กำลังดำเนินการ") : LocalizedStringKey("บันทึกรหัสผ่านใหม่และเข้าสู่ระบบ"))
+                            Spacer()
+                        }
+                    }
+                    .accessibilityIdentifier("ForcePasswordChangeSubmitButton")
+                    .disabled(isBusy || newPassword.count < 8 || confirmPassword.isEmpty)
+                }
+            }
+            .font(.custom("SukhumvitSet-Medium", size: 15))
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("เปลี่ยนรหัสผ่านครั้งแรก")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("ยกเลิก") { dismiss() }
+                        .disabled(isBusy)
+                }
+            }
+            .interactiveDismissDisabled(isBusy)
+        }
+        .accessibilityIdentifier("ForcePasswordChangeSheet")
+    }
+
+    private func submit() async {
+        guard !isBusy else { return }
+        guard newPassword == confirmPassword else {
+            errorMessage = String(localized: "รหัสผ่านและการยืนยันรหัสผ่านไม่ตรงกัน")
+            return
+        }
+        let hasLetter = newPassword.contains(where: { $0.isLetter })
+        let hasNumber = newPassword.contains(where: { $0.isNumber })
+        guard newPassword.count >= 8 && hasLetter && hasNumber else {
+            errorMessage = String(localized: "รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร และประกอบด้วยตัวอักษรและตัวเลข")
+            return
+        }
+
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+
+        do {
+            let trimmedNewUsername = newUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try await APIService.shared.changePassword(
+                username: context.username,
+                oldPassword: context.oldPassword,
+                newUsername: trimmedNewUsername.isEmpty ? nil : trimmedNewUsername,
+                newPassword: newPassword
+            )
+            let effectiveUsername = trimmedNewUsername.isEmpty ? context.username : trimmedNewUsername
+            let relogin = try await APIService.shared.loginWithResult(
+                email: effectiveUsername,
+                password: newPassword
+            )
+            switch relogin {
+            case .success(let returnedName):
+                onCompleted(effectiveUsername, returnedName ?? effectiveUsername)
+                dismiss()
+            case .requirePasswordChange:
+                errorMessage = String(localized: "กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่")
+            case .failure(let message):
+                errorMessage = message ?? String(localized: "เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบอีเมลและรหัสผ่าน")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct SignupOTPVerificationSheet: View {
+    let context: SignupOTPContext
+    let onCompleted: (String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var otp = ""
+    @State private var currentRefCode: String?
+    @State private var isBusy = false
+    @State private var errorMessage: String?
+    @State private var statusMessage: String?
+
+    init(context: SignupOTPContext, onCompleted: @escaping (String?) -> Void) {
+        self.context = context
+        self.onCompleted = onCompleted
+        _currentRefCode = State(initialValue: context.refCode)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("ยืนยันอีเมลสำหรับสมัครบัญชี") {
+                    LabeledContent("อีเมล", value: context.email)
+                    if let ref = currentRefCode, !ref.isEmpty {
+                        LabeledContent("หมายเลขอ้างอิง", value: ref)
+                    }
+                }
+
+                Section("รหัสยืนยัน 6 หลัก") {
+                    TextField("กรอกรหัส OTP 6 หลัก", text: $otp)
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                        .accessibilityIdentifier("SignupOTPField")
+                        .onChange(of: otp) { _, value in
+                            otp = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                        }
+
+                    Button("ขอรหัส OTP ใหม่") {
+                        Task { await resendOTP() }
+                    }
+                    .accessibilityIdentifier("ResendSignupOTPButton")
+                    .disabled(isBusy)
+
+                    if let statusMessage {
+                        Text(LocalizedStringKey(statusMessage))
+                            .font(.custom("SukhumvitSet-Text", size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(LocalizedStringKey(errorMessage))
+                            .foregroundStyle(.red)
+                            .font(.custom("SukhumvitSet-Medium", size: 13))
+                            .accessibilityIdentifier("SignupOTPErrorText")
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await verifyAndRegister() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isBusy { ProgressView() }
+                            Text(isBusy ? LocalizedStringKey("กำลังดำเนินการ") : LocalizedStringKey("ยืนยันรหัสและสร้างบัญชี"))
+                            Spacer()
+                        }
+                    }
+                    .accessibilityIdentifier("VerifySignupOTPButton")
+                    .disabled(isBusy || otp.count != 6)
+                }
+            }
+            .font(.custom("SukhumvitSet-Medium", size: 15))
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("ยืนยันรหัส OTP")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("ยกเลิก") { dismiss() }
+                        .disabled(isBusy)
+                }
+            }
+            .interactiveDismissDisabled(isBusy)
+        }
+    }
+
+    private func resendOTP() async {
+        guard !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        statusMessage = nil
+        defer { isBusy = false }
+
+        do {
+            let result = try await APIService.shared.requestSignupOTP(
+                name: context.name,
+                email: context.email,
+                password: context.password
+            )
+            if result.success {
+                if let newRef = result.refCode, !newRef.isEmpty {
+                    currentRefCode = newRef
+                }
+                statusMessage = String(localized: "ส่งรหัส OTP ใหม่ไปยังอีเมลแล้ว")
+            } else {
+                errorMessage = result.errorMessage ?? String(localized: "ส่งรหัส OTP ไม่สำเร็จ")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func verifyAndRegister() async {
+        guard !isBusy, otp.count == 6 else { return }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+
+        do {
+            let result = try await APIService.shared.register(
+                name: context.name,
+                email: context.email,
+                password: context.password,
+                otp: otp
+            )
+            if result.0 {
+                onCompleted(result.1)
+                dismiss()
+            } else {
+                errorMessage = result.2 ?? String(localized: "สมัครบัญชีไม่สำเร็จ")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
 }

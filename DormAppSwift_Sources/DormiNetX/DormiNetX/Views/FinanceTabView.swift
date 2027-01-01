@@ -20,10 +20,12 @@ struct FinanceTabView: View {
     @State private var deletingPayment: Payment?
 	@State private var lineResultMessage: String?
     @State private var paymentErrorMessage: String?
+    @State private var showPaymentSuccessAlert = false
 
     private let statuses = ["ทั้งหมด", "ชำระแล้ว", "รอชำระ", "ชำระบางส่วน"]
     private var payments: [Payment] { allPayments.filter { !$0.isDeletedLocally } }
     private var rooms: [Room] { allRooms.filter { !$0.isDeletedLocally } }
+    private var activeRoomTypes: [RoomType] { roomTypes.filter { !$0.isDeletedLocally } }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -51,7 +53,7 @@ struct FinanceTabView: View {
                 user: user,
                 payments: paymentsFor(user),
                 onIssueBill: { month in
-                    pendingPaymentEditTarget = .draft(generatedPayment(for: user, month: month))
+                    pendingPaymentEditTarget = .draft(InvoiceGenerator.buildPayment(for: user, month: month, roomType: roomType(for: user)))
                     selectedBillingUser = nil
                 },
                 onEdit: { payment in
@@ -88,7 +90,7 @@ struct FinanceTabView: View {
             .iphoneSheetStyle()
         }
         .sheet(item: $paymentEditTarget) { target in
-            PaymentEditor(payment: target.payment, users: users, rooms: rooms, roomTypes: roomTypes, defaultMonth: target.payment.month.isEmpty ? monthKey : target.payment.month) { draft in
+            PaymentEditor(payment: target.payment, users: users, rooms: rooms, roomTypes: activeRoomTypes, defaultMonth: target.payment.month.isEmpty ? monthKey : target.payment.month) { draft in
                 do {
                     let ledgerSource: String
                     let ledgerPayment: Payment
@@ -116,6 +118,7 @@ struct FinanceTabView: View {
                     modelContext.rollback()
                     throw error
                 }
+                showPaymentSuccessAlert = true
                 Task { await SyncManager.shared.pushCurrentLocalState(modelContext: modelContext) }
             }
             .iphoneSheetStyle()
@@ -143,6 +146,12 @@ struct FinanceTabView: View {
             Button("ตกลง", role: .cancel) { paymentErrorMessage = nil }
         } message: {
             Text(paymentErrorMessage ?? "")
+        }
+        .alert("บันทึกสำเร็จ", isPresented: $showPaymentSuccessAlert) {
+            Button("ตกลง", role: .cancel) { }
+        } message: {
+            Text("บันทึกข้อมูลการชำระเงินเรียบร้อยแล้ว")
+                .accessibilityIdentifier("PaymentSuccessAlert")
         }
         .onAppear {
             ensurePaymentsForSelectedMonth()
@@ -460,7 +469,7 @@ struct FinanceTabView: View {
                 continue
             }
 
-            let payment = generatedPayment(for: user, month: monthKey)
+            let payment = InvoiceGenerator.buildPayment(for: user, month: monthKey, roomType: roomType(for: user))
             modelContext.insert(payment)
             do {
                 _ = try PaymentLedger.recordUnrecordedBalance(for: payment, in: modelContext, source: "automatic-billing")
@@ -493,51 +502,9 @@ struct FinanceTabView: View {
         return month >= moveInMonth
     }
 
-    private func generatedPayment(for user: DormUser, month: String) -> Payment {
-        let payment = Payment(month: month)
-        let roomType = roomType(for: user)
-        let rent = roomType?.price ?? 0
-        let isBooking = user.status == "จอง"
-        let isMoveInMonth = month == moveInMonth(for: user)
-        let amount = PaymentAmounts.sum(isBooking ? [user.deposit] : [rent, isMoveInMonth ? user.deposit : 0])
-
-        payment.userId = stableLocalUserID(for: user)
-        payment.roomNumber = user.roomNumber
-        payment.rentFee = isBooking ? 0 : rent
-        payment.depositFee = isBooking || isMoveInMonth ? user.deposit : 0
-        payment.waterFee = 0
-        payment.electricFee = 0
-        payment.commonFee = 0
-        payment.lateFee = 0
-        payment.applianceFee = 0
-        payment.amount = amount
-        payment.method = paymentMethodLabel(for: user)
-        payment.slipPath = user.bookingSlips.first ?? ""
-        payment.slipPathArray = user.bookingSlips
-        payment.paymentPlan = isBooking ? "booking" : "monthly"
-        payment.installmentPhase = user.installmentMonths
-        payment.dueDate = BillingCycle.dueDateKey(month: month, moveInDate: user.moveInDate)
-        payment.paymentStatus = inferredPaymentStatus(for: user, isMoveInMonth: isMoveInMonth)
-        payment.paidAmount = payment.paymentStatus == "paid" ? amount : (payment.paymentStatus == "partial" ? user.installmentAmount : 0)
-        payment.lastUpdated = Date()
-        payment.isDirty = true
-        return payment
-    }
-
-    private func inferredPaymentStatus(for user: DormUser, isMoveInMonth: Bool) -> String {
-        // Never auto-mark a generated invoice as paid/partial without an explicit payment recording.
-        return "pending"
-    }
-
-    private func paymentMethodLabel(for user: DormUser) -> String {
-        let method = user.paymentMethod == "installment" ? "ผ่อนชำระ" : (user.paymentMethod == "full_payment" ? "ชำระเต็มจำนวน" : "รอระบุ")
-        let channel = user.paymentChannel == "cash" ? "เงินสด" : (user.paymentChannel == "bank_transfer" ? "โอนผ่านธนาคาร" : "ยังไม่ได้ระบุช่องทาง")
-        return "\(method) • \(channel)"
-    }
-
     private func roomType(for user: DormUser) -> RoomType? {
         guard let room = rooms.first(where: { clean($0.roomNumber) == clean(user.roomNumber) }) else { return nil }
-        return roomTypes.first { clean($0.name) == clean(room.roomType) }
+        return activeRoomTypes.first { clean($0.name) == clean(room.roomType) }
     }
 
     private func moveInMonth(for user: DormUser) -> String {
@@ -1117,7 +1084,7 @@ private struct BillingCycleRow: View {
                         showingSlipPreview = true
                     }
                 }
-                if payment.paymentStatus == "paid" || payment.serverId != nil {
+                if payment.paymentStatus == "paid" || payment.serverId != nil || !payment.isDirty {
                     compactAction(payment.paymentStatus == "paid" ? "ใบเสร็จ" : "จัดการบิล", icon: "doc.richtext", color: .blue) {
                         showingReceipt = true
                     }
@@ -1233,7 +1200,17 @@ private struct PaymentReceiptView: View {
     @State private var ledgerReason: String = ""
     @State private var ledgerAmount: String = ""
     @State private var isProcessingLedger = false
+    @AppStorage("userRole") private var userRole: String = ""
     @Environment(\.modelContext) private var modelContext
+
+    private var canPerformLedgerAction: Bool {
+        let resolvedRole = (APIService.shared.userRole ?? userRole)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let allowedRole = ["superadmin", "admin", "services"].contains(resolvedRole)
+        let syncedOrServer = payment.serverId != nil || !payment.isDirty
+        return allowedRole && syncedOrServer
+    }
 
     var body: some View {
         NavigationStack {
@@ -1267,7 +1244,7 @@ private struct PaymentReceiptView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .confirmationAction) {
-                    if payment.serverId != nil && payment.paymentStatus != "voided" && payment.paymentStatus != "refunded" {
+                    if canPerformLedgerAction && payment.paymentStatus != "voided" && payment.paymentStatus != "refunded" {
                         Menu {
                             if payment.paymentStatus != "paid" {
                                 Button(role: .destructive) {
@@ -1362,7 +1339,23 @@ private struct PaymentReceiptView: View {
     }
     
     private func processLedgerAction() {
-        guard !ledgerReason.isEmpty, let serverId = payment.serverId else { return }
+        let trimmedReason = ledgerReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedReason.isEmpty, canPerformLedgerAction else { return }
+        if ledgerActionType == "adjust" {
+            guard let rawAmt = Double(ledgerAmount.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  rawAmt.isFinite, rawAmt >= 0 else {
+                saveMessage = String(localized: "ยอดเงินต้องเป็นตัวเลขที่ไม่ติดลบ")
+                showingSaveAlert = true
+                return
+            }
+            let validatedNewAmt = PaymentAmounts.sum([rawAmt])
+            let paid = PaymentAmounts.sum([payment.paidAmount ?? 0.0])
+            guard validatedNewAmt >= paid else {
+                saveMessage = String(localized: "ยอดรวมใหม่ต้องไม่น้อยกว่ายอดที่รับชำระแล้ว")
+                showingSaveAlert = true
+                return
+            }
+        }
         isProcessingLedger = true
         Task { @MainActor in
             defer { isProcessingLedger = false }
@@ -1370,14 +1363,15 @@ private struct PaymentReceiptView: View {
                 let msg: String
                 switch ledgerActionType {
                 case "void":
-                    msg = try await APIService.shared.voidPayment(serverId: serverId, reason: ledgerReason)
+                    msg = try await APIService.shared.voidPayment(serverId: payment.serverId, externalId: payment.id, reason: trimmedReason)
                     payment.paymentStatus = "voided"
                 case "refund":
-                    msg = try await APIService.shared.refundPayment(serverId: serverId, reason: ledgerReason)
+                    msg = try await APIService.shared.refundPayment(serverId: payment.serverId, externalId: payment.id, reason: trimmedReason)
                     payment.paymentStatus = "refunded"
                 case "adjust":
-                    let newAmt = Double(ledgerAmount) ?? payment.amount
-                    msg = try await APIService.shared.adjustPayment(serverId: serverId, newAmount: newAmt, reason: ledgerReason)
+                    let rawAmt = Double(ledgerAmount.trimmingCharacters(in: .whitespacesAndNewlines)) ?? payment.amount
+                    let newAmt = PaymentAmounts.sum([rawAmt])
+                    msg = try await APIService.shared.adjustPayment(serverId: payment.serverId, externalId: payment.id, newAmount: newAmt, reason: trimmedReason)
                     payment.amount = newAmt
                 default:
                     return
@@ -1841,7 +1835,7 @@ struct PaymentEditor: View {
         _commonFee = State(initialValue: payment.map { PaymentAmounts.input($0.commonFee) } ?? "")
         _lateFee = State(initialValue: payment.map { PaymentAmounts.input($0.lateFee) } ?? "")
         _applianceFee = State(initialValue: payment.map { PaymentAmounts.input($0.applianceFee) } ?? "")
-        _paidAmount = State(initialValue: payment.map { PaymentAmounts.input(($0.paidAmount ?? 0.0)) } ?? "")
+        _paidAmount = State(initialValue: payment.flatMap { ($0.paidAmount ?? 0.0) > 0 ? PaymentAmounts.input($0.paidAmount ?? 0.0) : "" } ?? "")
         _method = State(initialValue: payment?.method ?? "")
         let initialSlipPaths = Self.normalizedSlipPaths(from: payment)
         _slipPath = State(initialValue: initialSlipPaths.first ?? "")
@@ -1959,7 +1953,7 @@ struct PaymentEditor: View {
                         dividerLine
 
                         if paymentStatus == "partial" {
-                            labeledTextField("ยอดรับชำระสะสม", placeholder: "0", text: $paidAmount)
+                            labeledTextField("ยอดรับชำระสะสม", placeholder: "0", text: $paidAmount, accessibilityID: "PaymentAmountField")
                                 .keyboardType(.decimalPad)
                                 .decimalInput($paidAmount, maxIntegerDigits: 9, maxFractionDigits: 2)
                         } else {
@@ -1990,6 +1984,7 @@ struct PaymentEditor: View {
                         savePayment()
                     }
                     .fontWeight(.semibold)
+                    .accessibilityIdentifier("ConfirmPaymentButton")
                     .disabled(clean(roomNumber).isEmpty || clean(month).isEmpty)
                 }
             }
@@ -2076,6 +2071,11 @@ struct PaymentEditor: View {
                         } else if value == "pending" {
                             paidAmount = "0"
                             paymentDate = ""
+                        } else if value == "partial" {
+                            let trimmed = paidAmount.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed == "0" || trimmed == "0.00" {
+                                paidAmount = ""
+                            }
                         }
 
                         if value != "pending", clean(paymentDate).isEmpty {
@@ -2101,6 +2101,7 @@ struct PaymentEditor: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier(value == "partial" ? "PartialPaymentButton" : "PaymentStatus_\(value)")
                 }
             }
         }
@@ -2343,13 +2344,14 @@ struct PaymentEditor: View {
             .decimalInput(text, maxIntegerDigits: 9, maxFractionDigits: 2)
     }
 
-    private func labeledTextField(_ title: String, placeholder: String, text: Binding<String>) -> some View {
+    @ViewBuilder
+    private func labeledTextField(_ title: String, placeholder: String, text: Binding<String>, accessibilityID: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(LocalizedStringKey(title))
                 .font(.custom("SukhumvitSet-Medium", size: 12))
                 .foregroundStyle(.secondary)
 
-            TextField(LocalizedStringKey(placeholder), text: text)
+            let field = TextField(LocalizedStringKey(placeholder), text: text)
                 .font(.custom("SukhumvitSet-Text", size: 16))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 14)
@@ -2359,6 +2361,12 @@ struct PaymentEditor: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .stroke(Color.primary.opacity(0.07), lineWidth: 1)
                 )
+
+            if let accessibilityID {
+                field.accessibilityIdentifier(accessibilityID)
+            } else {
+                field
+            }
         }
     }
 

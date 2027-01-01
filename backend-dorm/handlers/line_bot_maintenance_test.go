@@ -28,7 +28,7 @@ func TestMaintenanceFlexUsesSourceTimestampInBangkokTimezone(t *testing.T) {
 		`น้ำไม่ไหล \"ชั้นบน\"`,
 		"450.50 บาท",
 		"โอนผ่านธนาคาร",
-		"4/6",
+		"5/6",
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("Flex payload does not contain %q: %s", expected, text)

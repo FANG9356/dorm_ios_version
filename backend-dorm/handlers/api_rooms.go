@@ -7,16 +7,34 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 )
 
-func SetupRoomRoutes(db *sql.DB) {
+func SetupRoomRoutes(masterDB *sql.DB) {
 	http.HandleFunc("/api/rooms", func(w http.ResponseWriter, r *http.Request) {
-		db := getTenantDB(r, db)
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			if !IsOperationalRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		case http.MethodPost, http.MethodPut, http.MethodDelete:
+			if !IsServicesRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		db, err := RequestTenantDB(r, masterDB)
+		if err != nil {
+			http.Error(w, "Tenant unavailable", http.StatusForbidden)
 			return
 		}
 		if r.Method == "GET" {
@@ -122,9 +140,21 @@ func SetupRoomRoutes(db *sql.DB) {
 	})
 
 	http.HandleFunc("/api/rooms/available", func(w http.ResponseWriter, r *http.Request) {
-		db := getTenantDB(r, db)
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !IsOperationalRole(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		db, err := RequestTenantDB(r, masterDB)
+		if err != nil {
+			http.Error(w, "Tenant unavailable", http.StatusForbidden)
 			return
 		}
 		rows, err := db.Query("SELECT r.room_id, r.room_number, r.room_type FROM rooms r LEFT JOIN users u ON r.room_number = u.room_number AND u.status = 'กำลังพักอาศัย' WHERE u.user_id IS NULL ORDER BY r.room_number")
@@ -143,9 +173,28 @@ func SetupRoomRoutes(db *sql.DB) {
 	})
 
 	http.HandleFunc("/api/room-types", func(w http.ResponseWriter, r *http.Request) {
-		db := getTenantDB(r, db)
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			if !IsOperationalRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		case http.MethodPost, http.MethodPut, http.MethodDelete:
+			if !IsServicesRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		db, err := RequestTenantDB(r, masterDB)
+		if err != nil {
+			http.Error(w, "Tenant unavailable", http.StatusForbidden)
 			return
 		}
 		if r.Method == "GET" {
@@ -252,11 +301,31 @@ func SetupRoomRoutes(db *sql.DB) {
 	})
 
 	http.HandleFunc("/api/evidence/room-conditions", func(w http.ResponseWriter, r *http.Request) {
-		db := getTenantDB(r, db)
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
 			return
 		}
+		switch r.Method {
+		case http.MethodGet:
+			if !IsOperationalRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		case http.MethodPost, http.MethodDelete:
+			if !IsServicesRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		db, err := RequestTenantDB(r, masterDB)
+		if err != nil {
+			http.Error(w, "Tenant unavailable", http.StatusForbidden)
+			return
+		}
+		accountID := resolveRequestAccountID(masterDB, r)
 		if r.Method == "GET" {
 			userID := r.URL.Query().Get("user_id")
 			rows, err := db.Query("SELECT id, user_id, room_number, image_path, uploaded_at FROM room_conditions WHERE user_id = ? ORDER BY id DESC", userID)
@@ -306,6 +375,7 @@ func SetupRoomRoutes(db *sql.DB) {
 				}
 				filename := fmt.Sprintf("cond_%d_%d_%s", time.Now().Unix(), i, filepath.Base(fileHeader.Filename))
 				if err := utils.SaveUploadedFile(file, filepath.Join("./uploads", filename)); err == nil {
+					RecordMediaOwner(masterDB, filename, accountID)
 					if _, err = tx.Exec("INSERT INTO room_conditions (user_id, room_number, image_path, uploaded_at) VALUES (?, ?, ?, ?)", userID, roomNumber, filename, time.Now().Format("2006-01-02 15:04:05")); err != nil {
 						http.Error(w, "Database error", http.StatusInternalServerError)
 						tx.Rollback()
@@ -336,7 +406,7 @@ func SetupRoomRoutes(db *sql.DB) {
 			var imagePath string
 			err := db.QueryRow("SELECT image_path FROM room_conditions WHERE id = ?", id).Scan(&imagePath)
 			if err == nil && imagePath != "" {
-				os.Remove(filepath.Join("./uploads", imagePath))
+				safeRemoveTenantUpload(masterDB, imagePath, accountID)
 			}
 			_, err = db.Exec("DELETE FROM room_conditions WHERE id = ?", id)
 			if err != nil {

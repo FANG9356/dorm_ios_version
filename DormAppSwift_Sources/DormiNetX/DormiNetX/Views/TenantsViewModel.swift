@@ -173,7 +173,7 @@ class TenantsViewModel: ObservableObject {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await APIService.shared.urlSession.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
                 users.removeAll { $0.id == id }
                 return true

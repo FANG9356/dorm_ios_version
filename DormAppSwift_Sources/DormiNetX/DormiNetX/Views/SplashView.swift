@@ -116,7 +116,7 @@ struct SplashView: View {
     init() {
         _dotOffsets = State(initialValue: scatteredOffsets)
         _dotOffsets2 = State(initialValue: scatteredOffsets2)
-        _isActive = State(initialValue: Self.hasCompletedLaunchSplash)
+        _isActive = State(initialValue: Self.hasCompletedLaunchSplash || UITestHarness.isUITesting)
     }
 
     private var resolvedColorScheme: ColorScheme {
@@ -192,6 +192,11 @@ struct SplashView: View {
                 }
                 .transition(.opacity)
                 .onAppear {
+                    if UITestHarness.isUITesting {
+                        Self.hasCompletedLaunchSplash = true
+                        isActive = true
+                        return
+                    }
                     // เฟส 1: หน้าต่างทั้งสองตึกบินเข้ามา (ช้าลงและนุ่มขึ้น)
                     for i in 0..<8 {
                         withAnimation(.spring(response: 0.9, dampingFraction: 0.7).delay(Double(i) * 0.08)) {

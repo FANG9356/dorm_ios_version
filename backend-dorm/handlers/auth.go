@@ -2,12 +2,16 @@ package handlers
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"dorm_os/utils"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"math/big"
@@ -19,9 +23,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/resend/resend-go/v3"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -302,18 +308,35 @@ func LoginHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		err := db.QueryRow(`
-			SELECT id, username, password, COALESCE(role, 'services'), COALESCE(email, ''), COALESCE(profile_image, ''), COALESCE(must_change_password, 0)
-			FROM admins
-			WHERE LOWER(username) = ? OR LOWER(backup_email) = ? OR LOWER(email) = ?
-			ORDER BY CASE
-				WHEN LOWER(username) = ? THEN 0
-				WHEN LOWER(backup_email) = ? THEN 1
-				WHEN role = 'superadmin' THEN 2
-				ELSE 3
-			END, id ASC
-			LIMIT 1
-		`, loginLower, loginLower, loginLower, loginLower, loginLower).Scan(&admin.ID, &admin.Username, &admin.Password, &admin.Role, &admin.Email, &admin.ProfileImage, &admin.MustChangePassword)
+		var query string
+		if strings.Contains(loginLower, "@") {
+			query = `
+				SELECT id, username, password, COALESCE(role, 'services'), COALESCE(email, ''), COALESCE(profile_image, ''), COALESCE(must_change_password, 0)
+				FROM admins
+				WHERE LOWER(TRIM(backup_email)) = ? OR LOWER(TRIM(email)) = ? OR LOWER(TRIM(username)) = ?
+				ORDER BY CASE
+					WHEN LOWER(TRIM(backup_email)) = ? THEN 0
+					WHEN LOWER(TRIM(email)) = ? AND role = 'superadmin' THEN 1
+					WHEN LOWER(TRIM(username)) = ? THEN 2
+					ELSE 3
+				END, id ASC
+				LIMIT 1
+			`
+		} else {
+			query = `
+				SELECT id, username, password, COALESCE(role, 'services'), COALESCE(email, ''), COALESCE(profile_image, ''), COALESCE(must_change_password, 0)
+				FROM admins
+				WHERE LOWER(TRIM(username)) = ? OR LOWER(TRIM(backup_email)) = ? OR LOWER(TRIM(email)) = ?
+				ORDER BY CASE
+					WHEN LOWER(TRIM(username)) = ? THEN 0
+					WHEN LOWER(TRIM(backup_email)) = ? THEN 1
+					WHEN role = 'superadmin' THEN 2
+					ELSE 3
+				END, id ASC
+				LIMIT 1
+			`
+		}
+		err := db.QueryRow(query, loginLower, loginLower, loginLower, loginLower, loginLower, loginLower).Scan(&admin.ID, &admin.Username, &admin.Password, &admin.Role, &admin.Email, &admin.ProfileImage, &admin.MustChangePassword)
 		if err != nil || bcrypt.CompareHashAndPassword([]byte(admin.Password), []byte(creds.Password)) != nil {
 			w.WriteHeader(http.StatusUnauthorized)
 			w.Write([]byte(`{"error": "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง"}`))
@@ -360,14 +383,25 @@ func LoginHandler(db *sql.DB) http.HandlerFunc {
 
 func AuthMiddleware(db *sql.DB, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		utils.EnableCORS(w)
+		utils.ApplyCORS(w, r)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		if !strings.HasPrefix(r.URL.Path, "/liff") {
+			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		}
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+
+		path := r.URL.Path
+		if strings.HasPrefix(path, "/api/") {
+			utils.EnableCORS(w)
+		}
 
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-
-		path := r.URL.Path
 
 		if !strings.HasPrefix(path, "/api/") {
 			next.ServeHTTP(w, r)
@@ -377,7 +411,7 @@ func AuthMiddleware(db *sql.DB, next http.Handler) http.Handler {
 		// ป้องกันเซิร์ฟเวอร์ล่มจากการยิงไฟล์ขนาดใหญ่ (DoS Disk Exhaustion)
 		r.Body = http.MaxBytesReader(w, r.Body, 50<<20) // จำกัดขนาดที่ 50MB ต่อ 1 Request
 
-		if path == "/api/login" || path == "/api/login/qr" || path == "/api/register" || path == "/api/admins/invite/register" || path == "/api/change-password" || path == "/api/forgot-password" || path == "/api/verify-otp" || path == "/api/reset-password" || path == "/api/webhook/line" || path == "/api/liff/link" || path == "/api/liff/rooms" || path == "/api/liff/status" || path == "/api/liff/verify-tenant" || path == "/api/setup/status" || path == "/api/setup" || path == "/api/system/ping" || path == "/api/auth/register" || path == "/api/auth/login" {
+		if path == "/api/login" || path == "/api/login/qr" || path == "/api/register" || path == "/api/register/request-otp" || path == "/api/admins/invite/register" || path == "/api/change-password" || path == "/api/forgot-password" || path == "/api/verify-otp" || path == "/api/reset-password" || path == "/api/webhook/line" || path == "/api/liff/link" || path == "/api/liff/rooms" || path == "/api/liff/status" || path == "/api/liff/verify-tenant" || path == "/api/setup/status" || path == "/api/setup" || path == "/api/system/ping" || path == "/api/auth/register" || path == "/api/auth/register/request-otp" || path == "/api/auth/login" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -411,6 +445,11 @@ func AuthMiddleware(db *sql.DB, next http.Handler) http.Handler {
 func IsServicesRole(r *http.Request) bool {
 	role, _ := r.Context().Value("admin_role").(string)
 	return role == "superadmin" || role == "admin" || role == "services"
+}
+
+func IsOperationalRole(r *http.Request) bool {
+	role, _ := r.Context().Value("admin_role").(string)
+	return role == "superadmin" || role == "admin" || role == "services" || role == "dorm"
 }
 
 func IsSuperadmin(r *http.Request) bool {
@@ -511,6 +550,21 @@ func ChangePasswordHandler(db *sql.DB) http.HandlerFunc {
 		newUsername := req.NewUsername
 		if newUsername == "" {
 			newUsername = admin.Username
+		} else if !strings.EqualFold(newUsername, admin.Username) {
+			var collision bool
+			if err := db.QueryRow(`SELECT EXISTS(
+				SELECT 1 FROM admins
+				WHERE (LOWER(TRIM(username)) = LOWER(TRIM(?)) AND id != ?)
+				   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+				   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+			)`, newUsername, admin.ID, newUsername, newUsername).Scan(&collision); err != nil {
+				http.Error(w, `{"error": "เกิดข้อผิดพลาดกับฐานข้อมูล"}`, http.StatusInternalServerError)
+				return
+			}
+			if collision {
+				http.Error(w, `{"error": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
+				return
+			}
 		}
 
 		tx, err := db.Begin()
@@ -624,6 +678,7 @@ func RegisterDeviceTokenHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 		var req struct {
 			DeviceToken string `json:"device_token"`
 		}
@@ -682,11 +737,20 @@ func CreateAdminHandler(db *sql.DB) http.HandlerFunc {
 		req.Username = strings.TrimSpace(req.Username)
 		req.Email = strings.TrimSpace(req.Email)
 
-		// Check if username already exists
+		// Check if username collides with any existing username, email, or backup_email
 		var userExists bool
-		err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM admins WHERE LOWER(username) = LOWER(?))", req.Username).Scan(&userExists)
-		if err == nil && userExists {
-			http.Error(w, `{"error": "ชื่อผู้ใช้นี้มีอยู่ในระบบแล้ว กรุณาใช้ชื่ออื่น"}`, http.StatusConflict)
+		err = db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM admins
+			WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+		)`, req.Username, req.Username, req.Username).Scan(&userExists)
+		if err != nil {
+			http.Error(w, `{"error": "Database error"}`, http.StatusInternalServerError)
+			return
+		}
+		if userExists {
+			http.Error(w, `{"error": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
 			return
 		}
 
@@ -701,6 +765,21 @@ func CreateAdminHandler(db *sql.DB) http.HandlerFunc {
 		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 		if !isValidEmail(req.Email) || strings.EqualFold(req.Email, requesterEmail) {
 			http.Error(w, `{"error": "Staff recovery email is required and must differ from the owner email"}`, http.StatusBadRequest)
+			return
+		}
+		var emailCollision bool
+		err = db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM admins
+			WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+		)`, req.Email, req.Email, req.Email).Scan(&emailCollision)
+		if err != nil {
+			http.Error(w, `{"error": "Database error"}`, http.StatusInternalServerError)
+			return
+		}
+		if emailCollision {
+			http.Error(w, `{"error": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
 			return
 		}
 		if !isValidPassword(req.Password) {
@@ -849,6 +928,23 @@ func UpdateAdminHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 		req.Username = strings.TrimSpace(req.Username)
+		if req.Username != "" {
+			var nameCollision bool
+			err := db.QueryRow(`SELECT EXISTS(
+				SELECT 1 FROM admins
+				WHERE (LOWER(TRIM(username)) = LOWER(TRIM(?)) AND id != ?)
+				   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+				   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+			)`, req.Username, id, req.Username, req.Username).Scan(&nameCollision)
+			if err != nil {
+				http.Error(w, `{"error": "Database error"}`, http.StatusInternalServerError)
+				return
+			}
+			if nameCollision {
+				http.Error(w, `{"error": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
+				return
+			}
+		}
 		if req.Email != "" && !strings.EqualFold(strings.TrimSpace(req.Email), targetEmail) {
 			http.Error(w, `{"error": "การเปลี่ยนอีเมลหลักต้องใช้ขั้นตอนย้าย account โดยเฉพาะ"}`, http.StatusBadRequest)
 			return
@@ -866,9 +962,11 @@ func UpdateAdminHandler(db *sql.DB) http.HandlerFunc {
 					return
 				}
 				var count int
-				err := db.QueryRow("SELECT COUNT(*) FROM admins WHERE (LOWER(backup_email) = LOWER(?) OR LOWER(email) = LOWER(?)) AND id != ?", be, be, id).Scan(&count)
+				err := db.QueryRow(`SELECT COUNT(*) FROM admins
+					WHERE ((LOWER(TRIM(backup_email)) = LOWER(?) OR LOWER(TRIM(email)) = LOWER(?)) AND id != ?)
+					   OR LOWER(TRIM(username)) = LOWER(?)`, be, be, id, be).Scan(&count)
 				if err == nil && count > 0 {
-					http.Error(w, `{"error": "อีเมลสำรองนี้ถูกใช้งานโดยบัญชีอื่นแล้ว"}`, http.StatusBadRequest)
+					http.Error(w, `{"error": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
 					return
 				}
 			}
@@ -1109,8 +1207,8 @@ func UpdateProfileImageHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		// Ensure directory exists
-		uploadDir := "./uploads/profiles"
+		// Save profile images directly under ./uploads so HandleTenantMedia serves them cleanly
+		uploadDir := "./uploads"
 		if err := os.MkdirAll(uploadDir, 0700); err != nil {
 			http.Error(w, `{"error": "Error preparing upload directory"}`, http.StatusInternalServerError)
 			return
@@ -1138,13 +1236,19 @@ func UpdateProfileImageHandler(db *sql.DB) http.HandlerFunc {
 		}
 
 		// Update database
-		imageURL := "/uploads/profiles/" + fileName
+		imageURL := "/uploads/" + fileName
 		_, err = db.Exec("UPDATE admins SET profile_image = ? WHERE id = ? AND LOWER(TRIM(email)) = ?", imageURL, targetID, requesterEmail)
 		if err != nil {
 			os.Remove(filePath)
 			http.Error(w, `{"error": "Database error"}`, http.StatusInternalServerError)
 			return
 		}
+
+		accountID, _, _ := resolveAdminAccount(db, targetID)
+		if accountID <= 0 {
+			accountID = targetID
+		}
+		RecordMediaOwner(db, fileName, accountID)
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
@@ -1170,6 +1274,503 @@ func generateUniqueDormCode(db *sql.DB) string {
 	return fmt.Sprintf("%06d", time.Now().UnixNano()%1000000)
 }
 
+type publicSignupRequest struct {
+	Name       string `json:"name"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	OTP        string `json:"otp"`
+	InviteCode string `json:"invite_code,omitempty"`
+}
+
+const (
+	defaultMaxTenants        = 1000
+	maxSignupOTPAttempts     = 5
+	signupOTPExpiry          = 15 * time.Minute
+	signupOTPIPRateLimit     = 5
+	signupOTPEmailRateLimit  = 3
+	signupCompleteIPRate     = 5
+	signupCompleteEmailRate  = 5
+)
+
+var signupTxMu sync.Mutex
+
+func ensureSignupVerificationsTable(db *sql.DB) error {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS signup_verifications (
+		email TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		password_hash TEXT NOT NULL,
+		otp_hash TEXT NOT NULL,
+		ref_code TEXT NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		expires_at TEXT NOT NULL
+	)`); err != nil {
+		return err
+	}
+	_, _ = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_superadmin_email ON admins(LOWER(TRIM(email))) WHERE role = 'superadmin'`)
+	return nil
+}
+
+func signupOTPSecret() []byte {
+	if len(jwtSecretKey) > 0 {
+		return jwtSecretKey
+	}
+	if secret := strings.TrimSpace(os.Getenv("JWT_SECRET")); secret != "" {
+		return []byte(secret)
+	}
+	return []byte("dorminet-signup-otp-fallback-key")
+}
+
+func hashSignupOTP(email, otp string) string {
+	mac := hmac.New(sha256.New, signupOTPSecret())
+	_, _ = fmt.Fprintf(mac, "dorminet-signup-otp-v1\n%s\n%s", strings.ToLower(strings.TrimSpace(email)), strings.TrimSpace(otp))
+	return "sha256:" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func matchesSignupOTP(email, providedOTP, storedHash string) bool {
+	expected := hashSignupOTP(email, providedOTP)
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(storedHash)) == 1
+}
+
+func publicSignupEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("PUBLIC_SIGNUP_ENABLED")), "false")
+}
+
+func verifySignupInviteCode(provided string) bool {
+	expected := strings.TrimSpace(os.Getenv("SIGNUP_INVITE_CODE"))
+	if expected == "" {
+		return true
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(provided)), []byte(expected)) == 1
+}
+
+func maxTenantsLimit() int {
+	if raw := strings.TrimSpace(os.Getenv("MAX_TENANTS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return defaultMaxTenants
+}
+
+func isSixDigitOTP(otp string) bool {
+	if len(otp) != 6 {
+		return false
+	}
+	for i := 0; i < len(otp); i++ {
+		if otp[i] < '0' || otp[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func sendSignupVerificationOTP(toEmail, otp, refCode string) error {
+	apiKey := os.Getenv("RESEND_API_KEY")
+	if apiKey == "" {
+		if os.Getenv("GO_ENV") == "test" || strings.HasSuffix(os.Args[0], ".test") {
+			return nil
+		}
+		return fmt.Errorf("RESEND_API_KEY is not set in .env")
+	}
+	client := resend.NewClient(apiKey)
+
+	now := time.Now().In(time.FixedZone("ICT", 7*3600))
+	monthsTh := []string{"มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"}
+	timeStr := fmt.Sprintf("%d %s %d, %02d:%02d น.", now.Day(), monthsTh[now.Month()-1], now.Year(), now.Hour(), now.Minute())
+
+	htmlContent := fmt.Sprintf(`<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>รหัสยืนยันการสมัครใช้งาน DormiNet</title>
+<style>
+body { margin: 0; padding: 0; background-color: #f4f5f7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #111827; }
+.wrapper { padding: 40px 20px; }
+.card { max-width: 560px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px; }
+.header { padding: 28px 36px; border-bottom: 1px solid #e5e7eb; text-align: center; }
+.brand { font-size: 24px; font-weight: 700; color: #111827; }
+.brand span { color: #4f46e5; }
+.content { padding: 36px; }
+.message { font-size: 15px; color: #4b5563; line-height: 1.6; margin-bottom: 24px; }
+.otp-container { background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 24px; text-align: center; margin-bottom: 24px; }
+.otp-label { font-size: 12px; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
+.otp-number { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 38px; font-weight: 700; color: #4f46e5; letter-spacing: 10px; }
+.otp-warning { margin-top: 12px; font-size: 13px; color: #4b5563; }
+.details-table { width: 100%%; border-collapse: collapse; border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 24px; }
+.details-table td { padding: 12px 14px; border-bottom: 1px solid #e5e7eb; font-size: 14px; }
+.details-table tr:last-child td { border-bottom: none; }
+.key { color: #6b7280; }
+.value { color: #111827; font-weight: 600; text-align: right; }
+.footer { padding: 24px 36px; text-align: center; border-top: 1px solid #e5e7eb; font-size: 12px; color: #9ca3af; }
+</style>
+</head>
+<body>
+<div class="wrapper">
+<div class="card">
+<div class="header"><div class="brand">Dormi<span>Net</span></div></div>
+<div class="content">
+<p class="message">ขอบคุณที่สมัครใช้งาน DormiNet สำหรับบัญชี <b>%s</b> โปรดกรอกรหัสยืนยันตัวตน (OTP) ด้านล่างนี้เพื่อยืนยันอีเมลและเปิดใช้งานบัญชีเจ้าของหอพัก</p>
+<div class="otp-container">
+<div class="otp-label">รหัสยืนยันการสมัครสมาชิก (OTP)</div>
+<div class="otp-number">%s</div>
+<div class="otp-warning">รหัสนี้มีอายุ 15 นาที ห้ามเปิดเผยรหัสนี้แก่บุคคลอื่น</div>
+</div>
+<table class="details-table">
+<tr><td class="key">รหัสอ้างอิง</td><td class="value">%s</td></tr>
+<tr><td class="key">อีเมลที่สมัคร</td><td class="value">%s</td></tr>
+<tr><td class="key">เวลาที่ร้องขอ</td><td class="value">%s</td></tr>
+</table>
+</div>
+<div class="footer">อีเมลนี้ส่งโดยระบบอัตโนมัติของ DormiNet กรุณาอย่าตอบกลับ</div>
+</div>
+</div>
+</body>
+</html>`, html.EscapeString(toEmail), html.EscapeString(otp), html.EscapeString(refCode), html.EscapeString(toEmail), html.EscapeString(timeStr))
+
+	params := &resend.SendEmailRequest{
+		From:    "DormiNet <noreply@dorminet.studio>",
+		To:      []string{toEmail},
+		Subject: "รหัสยืนยันการสมัครใช้งาน DormiNet",
+		Html:    htmlContent,
+	}
+	if _, err := client.Emails.Send(params); err != nil {
+		return err
+	}
+	return nil
+}
+
+func RequestSignupOTPHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		utils.EnableCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		var req publicSignupRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			utils.WriteJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "ข้อมูลไม่ถูกต้อง"})
+			return
+		}
+
+		req.Name = strings.TrimSpace(req.Name)
+		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+		if len(req.Name) < 3 || !isValidEmail(req.Email) || !isValidPassword(req.Password) {
+			utils.WriteJSON(w, http.StatusBadRequest, map[string]string{
+				"status":  "error",
+				"message": "กรุณาระบุชื่อ อีเมล และรหัสผ่าน 8-72 ตัวที่มีตัวอักษรกับตัวเลข",
+			})
+			return
+		}
+
+		if !publicSignupEnabled() {
+			utils.WriteJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "ปิดรับสมัครสมาชิกสาธารณะชั่วคราว"})
+			return
+		}
+		if !verifySignupInviteCode(req.InviteCode) {
+			utils.WriteJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "รหัสเชิญสมัครสมาชิกไม่ถูกต้อง"})
+			return
+		}
+
+		ipAttempts, err := recordAuthRateLimit(db, "signup-otp-ip", requestClientIP(r), time.Hour)
+		if err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับระบบจำกัดอัตรา"})
+			return
+		}
+		if ipAttempts > signupOTPIPRateLimit {
+			utils.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"status": "error", "message": "ขอรหัส OTP บ่อยเกินไป กรุณาลองใหม่ภายหลัง"})
+			return
+		}
+		emailAttempts, err := recordAuthRateLimit(db, "signup-otp-email", req.Email, time.Hour)
+		if err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับระบบจำกัดอัตรา"})
+			return
+		}
+		if emailAttempts > signupOTPEmailRateLimit {
+			utils.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"status": "error", "message": "อีเมลนี้ขอรหัส OTP บ่อยเกินไป กรุณาลองใหม่ภายหลัง"})
+			return
+		}
+
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM admins
+			WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+		)`, req.Name, req.Name, req.Name).Scan(&exists); err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+			return
+		}
+		if exists {
+			utils.WriteJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"})
+			return
+		}
+
+		if err := db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM admins
+			WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(username)) = LOWER(TRIM(?))
+		)`, req.Email, req.Email, req.Email).Scan(&exists); err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+			return
+		}
+		if exists {
+			utils.WriteJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"})
+			return
+		}
+
+		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถเข้ารหัสรหัสผ่านได้"})
+			return
+		}
+
+		otp, err := generateOTP()
+		if err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถสร้างรหัส OTP ได้"})
+			return
+		}
+		refBytes := make([]byte, 2)
+		_, _ = rand.Read(refBytes)
+		refCode := fmt.Sprintf("SIGNUP-%s-%X", time.Now().In(time.FixedZone("ICT", 7*3600)).Format("20060102"), refBytes)
+
+		if err := ensureSignupVerificationsTable(db); err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+			return
+		}
+
+		expiresAt := time.Now().UTC().Add(signupOTPExpiry).Format(rateLimitTimeFormat)
+		if _, err := db.Exec(`
+			INSERT INTO signup_verifications (email, name, password_hash, otp_hash, ref_code, attempts, expires_at)
+			VALUES (?, ?, ?, ?, ?, 0, ?)
+			ON CONFLICT(email) DO UPDATE SET
+				name = excluded.name,
+				password_hash = excluded.password_hash,
+				otp_hash = excluded.otp_hash,
+				ref_code = excluded.ref_code,
+				attempts = 0,
+				expires_at = excluded.expires_at
+		`, req.Email, req.Name, string(hashedPassword), hashSignupOTP(req.Email, otp), refCode, expiresAt); err != nil {
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถบันทึกรหัสยืนยันได้"})
+			return
+		}
+
+		if err := sendSignupVerificationOTP(req.Email, otp, refCode); err != nil {
+			log.Printf("Failed to send signup verification OTP to %s: %v", req.Email, err)
+			utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถส่งอีเมลยืนยันได้ กรุณาลองใหม่"})
+			return
+		}
+
+		utils.WriteJSON(w, http.StatusOK, map[string]interface{}{
+			"status":   "verification_required",
+			"ref_code": refCode,
+			"email":    req.Email,
+		})
+	}
+}
+
+func completePublicSignup(db *sql.DB, w http.ResponseWriter, r *http.Request, req publicSignupRequest, tokenLifetime time.Duration) {
+	req.Name = strings.TrimSpace(req.Name)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	req.OTP = strings.TrimSpace(req.OTP)
+
+	if len(req.Name) < 3 || !isValidPassword(req.Password) || !isValidEmail(req.Email) {
+		utils.WriteJSON(w, http.StatusBadRequest, map[string]string{
+			"status":  "error",
+			"message": "กรุณาระบุชื่อ อีเมล และรหัสผ่าน 8-72 ตัวที่มีตัวอักษรกับตัวเลข",
+		})
+		return
+	}
+
+	if !publicSignupEnabled() {
+		utils.WriteJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "ปิดรับสมัครสมาชิกสาธารณะชั่วคราว"})
+		return
+	}
+	if !verifySignupInviteCode(req.InviteCode) {
+		utils.WriteJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "รหัสเชิญสมัครสมาชิกไม่ถูกต้อง"})
+		return
+	}
+
+	ipAttempts, err := recordAuthRateLimit(db, "register-ip", requestClientIP(r), time.Hour)
+	if err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับระบบจำกัดอัตรา"})
+		return
+	}
+	if ipAttempts > signupCompleteIPRate {
+		utils.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"status": "error", "message": "สมัครบัญชีบ่อยเกินไป กรุณาลองใหม่ภายหลัง"})
+		return
+	}
+	emailAttempts, err := recordAuthRateLimit(db, "register-email", req.Email, time.Hour)
+	if err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับระบบจำกัดอัตรา"})
+		return
+	}
+	if emailAttempts > signupCompleteEmailRate {
+		utils.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"status": "error", "message": "อีเมลนี้ทำรายการสมัครสมาชิกบ่อยเกินไป กรุณาลองใหม่ภายหลัง"})
+		return
+	}
+
+	if req.OTP == "" {
+		utils.WriteJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "กรุณากรอกรหัส OTP ยืนยันอีเมล"})
+		return
+	}
+	if !isSixDigitOTP(req.OTP) {
+		utils.WriteJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "รหัส OTP ต้องเป็นตัวเลข 6 หลัก"})
+		return
+	}
+
+	if err := ensureSignupVerificationsTable(db); err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+		return
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถเข้ารหัสรหัสผ่านได้"})
+		return
+	}
+
+	signupTxMu.Lock()
+	defer signupTxMu.Unlock()
+
+	var storedOTPHash, expiresAtStr string
+	var otpAttempts int
+	err = db.QueryRow(`SELECT otp_hash, attempts, expires_at FROM signup_verifications WHERE email = ?`, req.Email).Scan(&storedOTPHash, &otpAttempts, &expiresAtStr)
+	if err == sql.ErrNoRows {
+		utils.WriteJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "กรุณาขอรหัส OTP ยืนยันอีเมลก่อนสมัครสมาชิก"})
+		return
+	}
+	if err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+		return
+	}
+	if otpAttempts >= maxSignupOTPAttempts {
+		utils.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"status": "error", "message": "กรอกรหัส OTP ผิดเกินจำนวนครั้งที่กำหนด กรุณาขอรหัสใหม่"})
+		return
+	}
+	expiresAt, parseErr := time.Parse(rateLimitTimeFormat, expiresAtStr)
+	if parseErr != nil {
+		expiresAt, parseErr = time.Parse(time.RFC3339, expiresAtStr)
+	}
+	if parseErr != nil || time.Now().UTC().After(expiresAt) {
+		_, _ = db.Exec("DELETE FROM signup_verifications WHERE email = ?", req.Email)
+		utils.WriteJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "รหัส OTP หมดอายุแล้ว กรุณาขอรหัสใหม่"})
+		return
+	}
+	if !matchesSignupOTP(req.Email, req.OTP, storedOTPHash) {
+		_, _ = db.Exec("UPDATE signup_verifications SET attempts = attempts + 1 WHERE email = ?", req.Email)
+		if otpAttempts+1 >= maxSignupOTPAttempts {
+			utils.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"status": "error", "message": "กรอกรหัส OTP ผิดเกินจำนวนครั้งที่กำหนด กรุณาขอรหัสใหม่"})
+			return
+		}
+		utils.WriteJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "รหัส OTP ไม่ถูกต้อง"})
+		return
+	}
+
+	dormCode := generateUniqueDormCode(db)
+	tx, err := db.Begin()
+	if err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถสร้างบัญชีได้"})
+		return
+	}
+	defer tx.Rollback()
+
+	// Check email and username uniqueness inside the serialized write transaction.
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM admins
+		WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
+		   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+		   OR LOWER(TRIM(username)) = LOWER(TRIM(?))
+	)`, req.Email, req.Email, req.Email).Scan(&exists); err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+		return
+	}
+	if exists {
+		utils.WriteJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"})
+		return
+	}
+
+	if err := tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM admins
+		WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))
+		   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+		   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+	)`, req.Name, req.Name, req.Name).Scan(&exists); err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+		return
+	}
+	if exists {
+		utils.WriteJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"})
+		return
+	}
+
+	var tenantCount int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM admins WHERE role = 'superadmin'").Scan(&tenantCount); err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"})
+		return
+	}
+	if tenantCount >= maxTenantsLimit() {
+		utils.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "error", "message": "ขณะนี้ระบบรองรับจำนวนหอพักเต็มขีดจำกัดแล้ว"})
+		return
+	}
+
+	delRes, err := tx.Exec("DELETE FROM signup_verifications WHERE email = ? AND otp_hash = ?", req.Email, storedOTPHash)
+	if err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถยืนยันรายการสมัครได้"})
+		return
+	}
+	if deleted, _ := delRes.RowsAffected(); deleted != 1 {
+		utils.WriteJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "รหัส OTP ถูกใช้งานไปแล้วหรือหมดอายุ"})
+		return
+	}
+
+	result, err := tx.Exec(
+		"INSERT INTO admins (username, password, role, email, backup_email, dorm_code) VALUES (?, ?, 'superadmin', ?, '', ?)",
+		req.Name, string(hashedPassword), req.Email, dormCode,
+	)
+	if err != nil {
+		utils.WriteJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "ไม่สามารถสร้างบัญชีได้ หรือข้อมูลซ้ำซ้อน"})
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถสร้างบัญชีได้"})
+		return
+	}
+
+	adminID, _ := result.LastInsertId()
+	if _, err := GetTenantDB(int(adminID)); err != nil {
+		_, _ = db.Exec("DELETE FROM admins WHERE id = ?", adminID)
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "ไม่สามารถสร้างฐานข้อมูลหอพักได้"})
+		return
+	}
+
+	tokenString, err := issueSessionToken(db, int(adminID), req.Name, "superadmin", tokenLifetime)
+	if err != nil {
+		_, _ = db.Exec("DELETE FROM admins WHERE id = ?", adminID)
+		utils.WriteJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "สร้าง Token ล้มเหลว"})
+		return
+	}
+
+	utils.WriteJSON(w, http.StatusOK, map[string]interface{}{
+		"status":     "success",
+		"message":    "สมัครสมาชิกสำเร็จ",
+		"token":      tokenString,
+		"name":       req.Name,
+		"email":      req.Email,
+		"admin_id":   int(adminID),
+		"account_id": int(adminID),
+		"role":       "superadmin",
+	})
+}
+
 func RegisterHandler(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		utils.EnableCORS(w)
@@ -1182,91 +1783,13 @@ func RegisterHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		var req struct {
-			Name     string `json:"name"`
-			Email    string `json:"email"`
-			Password string `json:"password"`
-		}
-
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		var req publicSignupRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, `{"status": "error", "message": "ข้อมูลไม่ถูกต้อง"}`, http.StatusBadRequest)
+			utils.WriteJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "ข้อมูลไม่ถูกต้อง"})
 			return
 		}
-		req.Name = strings.TrimSpace(req.Name)
-		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
-		if !allowRequestAttempt(r, "register", 5, time.Hour) {
-			http.Error(w, `{"status": "error", "message": "สมัครบัญชีบ่อยเกินไป กรุณาลองใหม่ภายหลัง"}`, http.StatusTooManyRequests)
-			return
-		}
-
-		if len(req.Name) < 3 || !isValidPassword(req.Password) || !isValidEmail(req.Email) {
-			http.Error(w, `{"status": "error", "message": "กรุณาระบุชื่อ อีเมล และรหัสผ่าน 8-72 ตัวที่มีตัวอักษรกับตัวเลข"}`, http.StatusBadRequest)
-			return
-		}
-
-		// Check if email already exists (across both primary email and backup_email)
-		var exists bool
-		err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM admins WHERE LOWER(email) = LOWER(?) OR LOWER(backup_email) = LOWER(?))", req.Email, req.Email).Scan(&exists)
-		if err != nil {
-			http.Error(w, `{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"}`, http.StatusInternalServerError)
-			return
-		}
-		if exists {
-			http.Error(w, `{"status": "error", "message": "อีเมลนี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
-			return
-		}
-
-		// Check if username (name) already exists (case-insensitive)
-		err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM admins WHERE LOWER(username) = LOWER(?))", req.Name).Scan(&exists)
-		if err != nil {
-			http.Error(w, `{"status": "error", "message": "เกิดข้อผิดพลาดกับฐานข้อมูล"}`, http.StatusInternalServerError)
-			return
-		}
-		if exists {
-			http.Error(w, `{"status": "error", "message": "ชื่อผู้ใช้นี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
-			return
-		}
-
-		// Hash password and insert
-		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-		if err != nil {
-			http.Error(w, `{"status": "error", "message": "ไม่สามารถเข้ารหัสรหัสผ่านได้"}`, http.StatusInternalServerError)
-			return
-		}
-
-		// Create as superadmin for their own new dorm
-		dormCode := generateUniqueDormCode(db)
-		result, err := db.Exec("INSERT INTO admins (username, password, role, email, dorm_code) VALUES (?, ?, 'superadmin', ?, ?)", req.Name, string(hashedPassword), req.Email, dormCode)
-		if err != nil {
-			http.Error(w, `{"status": "error", "message": "ไม่สามารถสร้างบัญชีได้"}`, http.StatusInternalServerError)
-			return
-		}
-
-		adminID, _ := result.LastInsertId()
-
-		// Immediately provision their new tenant DB
-		_, err = GetTenantDB(int(adminID))
-		if err != nil {
-			// Don't block registration if DB creation fails, they can retry on login
-			fmt.Println("Warning: Failed to create tenant DB on register:", err)
-		}
-
-		// Generate a revocable session so the token works with AuthMiddleware.
-		tokenString, err := issueSessionToken(db, int(adminID), req.Name, "superadmin", 24*time.Hour)
-		if err != nil {
-			http.Error(w, `{"status": "error", "message": "สร้าง Token ล้มเหลว"}`, http.StatusInternalServerError)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":   "success",
-			"message":  "สมัครสมาชิกสำเร็จ",
-			"token":    tokenString,
-			"name":     req.Name,
-			"admin_id": int(adminID),
-			"role":     "superadmin",
-		})
+		completePublicSignup(db, w, r, req, 24*time.Hour)
 	}
 }
 
@@ -1490,6 +2013,21 @@ func RegisterWithInviteHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
+		var nameCollision bool
+		if err := db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM admins
+			WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+		)`, req.Username, req.Username, req.Username).Scan(&nameCollision); err != nil {
+			http.Error(w, `{"error": "Database error"}`, http.StatusInternalServerError)
+			return
+		}
+		if nameCollision {
+			http.Error(w, `{"error": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว"}`, http.StatusConflict)
+			return
+		}
+
 		if !consumeOneTimeToken(db, jti, "invite") {
 			http.Error(w, `{"error": "QR Code ถูกใช้งานไปแล้วหรือหมดอายุ กรุณาสร้างใหม่"}`, http.StatusUnauthorized)
 			return
@@ -1657,10 +2195,15 @@ func LoginWithQRHandler(db *sql.DB) http.HandlerFunc {
 			http.Error(w, `{"error": "ไม่พบบัญชีผู้ใช้นี้ในระบบ"}`, http.StatusUnauthorized)
 			return
 		}
+		accountID, _, _ := resolveAdminAccount(db, id)
+		if accountID <= 0 {
+			accountID = id
+		}
 		if mustChangePassword == 1 {
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"id":                      id,
+				"account_id":              accountID,
 				"require_password_change": true,
 				"username":                username,
 				"role":                    userRole,
@@ -1682,6 +2225,8 @@ func LoginWithQRHandler(db *sql.DB) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id":                   id,
+			"account_id":           accountID,
 			"token":                tokenString,
 			"username":             username,
 			"role":                 userRole,

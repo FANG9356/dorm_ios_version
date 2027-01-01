@@ -53,7 +53,7 @@ private enum EvidenceDateFormatter {
 }
 
 // MARK: - High-Performance Thread-Safe Thumbnail Cache (Instant Frame 0 Access)
-final class ThumbnailCache: @unchecked Sendable {
+nonisolated final class ThumbnailCache: @unchecked Sendable {
     static let shared = ThumbnailCache()
     private let cache = NSCache<NSString, UIImage>()
 
@@ -195,7 +195,7 @@ struct TransfersTabView: View {
         }
 
         // 3. Resident Booking Slips
-        for user in users where !user.roomNumber.isEmpty {
+        for user in users where !user.isDeletedLocally && !user.roomNumber.isEmpty {
             let room = normalizedRoomNumberStatic(user.roomNumber)
             for (index, path) in user.bookingSlips.enumerated() {
                 let cleanPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -803,9 +803,8 @@ private struct RoomMediaThumbnailView: View {
     }
 }
 
-// MARK: - Room Media Pipeline (High-Performance Image Downsampling & Caching)
-@MainActor
-final class RoomMediaPipeline {
+// MARK: - Room Media Pipeline (High-Performance Image Downsampling & Caching Off MainActor)
+actor RoomMediaPipeline {
     static let shared = RoomMediaPipeline()
 
     private let fullImageCache = NSCache<NSString, UIImage>()
@@ -825,19 +824,22 @@ final class RoomMediaPipeline {
         }
 
         // 1. Check local file on disk via SlipImageManager
-        if let localURL = SlipImageManager.url(for: trimmed),
-           FileManager.default.fileExists(atPath: localURL.path) {
-            if let thumb = downsample(at: localURL, maxPixelSize: targetSize) {
+        if let localURL = await SlipImageManager.url(for: trimmed) {
+            if let thumb = await Task.detached(priority: .userInitiated, operation: {
+                guard FileManager.default.fileExists(atPath: localURL.path) else { return nil as UIImage? }
+                return Self.downsample(at: localURL, maxPixelSize: targetSize)
+            }).value {
                 ThumbnailCache.shared.set(thumb, for: cacheKey)
                 return thumb
             }
         }
 
         // 2. Check full file:// URL
-        if trimmed.hasPrefix("file://"),
-           let fileURL = URL(string: trimmed),
-           FileManager.default.fileExists(atPath: fileURL.path) {
-            if let thumb = downsample(at: fileURL, maxPixelSize: targetSize) {
+        if trimmed.hasPrefix("file://"), let fileURL = URL(string: trimmed) {
+            if let thumb = await Task.detached(priority: .userInitiated, operation: {
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil as UIImage? }
+                return Self.downsample(at: fileURL, maxPixelSize: targetSize)
+            }).value {
                 ThumbnailCache.shared.set(thumb, for: cacheKey)
                 return thumb
             }
@@ -845,36 +847,28 @@ final class RoomMediaPipeline {
 
         // 3. Check base64 string
         if trimmed.hasPrefix("data:image/") || trimmed.count > 1000 {
-            let base64String = trimmed.firstIndex(of: ",").map { String(trimmed[trimmed.index(after: $0)...]) } ?? trimmed
-            if let data = Data(base64Encoded: base64String) {
-                if let thumb = downsample(data: data, maxPixelSize: targetSize) {
-                    ThumbnailCache.shared.set(thumb, for: cacheKey)
-                    return thumb
-                }
+            if let thumb = await Task.detached(priority: .userInitiated, operation: {
+                let base64String = trimmed.firstIndex(of: ",").map { String(trimmed[trimmed.index(after: $0)...]) } ?? trimmed
+                guard let data = Data(base64Encoded: base64String) else { return nil as UIImage? }
+                return Self.downsample(data: data, maxPixelSize: targetSize)
+            }).value {
+                ThumbnailCache.shared.set(thumb, for: cacheKey)
+                return thumb
             }
         }
 
-        // 4. Remote Server Fetch from /api/media/<cleanFileName>
+        // 4. Verified remote fetch via APIService.fetchTenantMedia (enforces X-Content-SHA256 & 15 MB cap)
         let fileName = URL(fileURLWithPath: trimmed).lastPathComponent
         guard !fileName.isEmpty, fileName != "." else { return nil }
 
-        guard let serverURL = URL(string: "\(APIService.shared.baseURL)/media/\(fileName)") else {
-            return nil
-        }
-
-        var request = URLRequest(url: serverURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
-        if let token = APIService.shared.authToken, !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                _ = try? SlipImageManager.restoreImageData(data, fileName: fileName)
-                if let thumb = downsample(data: data, maxPixelSize: targetSize) {
-                    ThumbnailCache.shared.set(thumb, for: cacheKey)
-                    return thumb
-                }
+            let data = try await APIService.shared.fetchTenantMedia(storedPath: fileName)
+            _ = try? await SlipImageManager.restoreImageData(data, fileName: fileName)
+            if let thumb = await Task.detached(priority: .userInitiated, operation: {
+                Self.downsample(data: data, maxPixelSize: targetSize)
+            }).value {
+                ThumbnailCache.shared.set(thumb, for: cacheKey)
+                return thumb
             }
         } catch {
             // Failed gracefully
@@ -893,53 +887,60 @@ final class RoomMediaPipeline {
         }
 
         // 1. Local disk
-        if let localURL = SlipImageManager.url(for: trimmed),
-           FileManager.default.fileExists(atPath: localURL.path),
-           let img = UIImage(contentsOfFile: localURL.path) {
-            fullImageCache.setObject(img, forKey: cacheKey)
-            return img
-        }
-
-        // 2. Full URL
-        if trimmed.hasPrefix("file://"),
-           let fileURL = URL(string: trimmed),
-           FileManager.default.fileExists(atPath: fileURL.path),
-           let img = UIImage(contentsOfFile: fileURL.path) {
-            fullImageCache.setObject(img, forKey: cacheKey)
-            return img
-        }
-
-        // 3. Base64
-        if trimmed.hasPrefix("data:image/") || trimmed.count > 1000 {
-            let base64String = trimmed.firstIndex(of: ",").map { String(trimmed[trimmed.index(after: $0)...]) } ?? trimmed
-            if let data = Data(base64Encoded: base64String), let img = UIImage(data: data) {
+        if let localURL = await SlipImageManager.url(for: trimmed) {
+            if let img = await Task.detached(priority: .userInitiated, operation: {
+                guard FileManager.default.fileExists(atPath: localURL.path) else { return nil as UIImage? }
+                return UIImage(contentsOfFile: localURL.path)
+            }).value {
                 fullImageCache.setObject(img, forKey: cacheKey)
                 return img
             }
         }
 
-        // 4. Remote server
-        let fileName = URL(fileURLWithPath: trimmed).lastPathComponent
-        guard !fileName.isEmpty, fileName != "." else { return nil }
-        guard let serverURL = URL(string: "\(APIService.shared.baseURL)/media/\(fileName)") else { return nil }
-
-        var request = URLRequest(url: serverURL, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
-        if let token = APIService.shared.authToken, !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        // 2. Full URL
+        if trimmed.hasPrefix("file://"), let fileURL = URL(string: trimmed) {
+            if let img = await Task.detached(priority: .userInitiated, operation: {
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil as UIImage? }
+                return UIImage(contentsOfFile: fileURL.path)
+            }).value {
+                fullImageCache.setObject(img, forKey: cacheKey)
+                return img
+            }
         }
 
-        if let (data, response) = try? await URLSession.shared.data(for: request),
-           let http = response as? HTTPURLResponse, http.statusCode == 200,
-           let img = UIImage(data: data) {
-            _ = try? SlipImageManager.restoreImageData(data, fileName: fileName)
-            fullImageCache.setObject(img, forKey: cacheKey)
-            return img
+        // 3. Base64
+        if trimmed.hasPrefix("data:image/") || trimmed.count > 1000 {
+            if let img = await Task.detached(priority: .userInitiated, operation: {
+                let base64String = trimmed.firstIndex(of: ",").map { String(trimmed[trimmed.index(after: $0)...]) } ?? trimmed
+                guard let data = Data(base64Encoded: base64String) else { return nil as UIImage? }
+                return UIImage(data: data)
+            }).value {
+                fullImageCache.setObject(img, forKey: cacheKey)
+                return img
+            }
+        }
+
+        // 4. Verified remote fetch via APIService.fetchTenantMedia (enforces X-Content-SHA256 & 15 MB cap)
+        let fileName = URL(fileURLWithPath: trimmed).lastPathComponent
+        guard !fileName.isEmpty, fileName != "." else { return nil }
+
+        do {
+            let data = try await APIService.shared.fetchTenantMedia(storedPath: fileName)
+            _ = try? await SlipImageManager.restoreImageData(data, fileName: fileName)
+            if let img = await Task.detached(priority: .userInitiated, operation: {
+                UIImage(data: data)
+            }).value {
+                fullImageCache.setObject(img, forKey: cacheKey)
+                return img
+            }
+        } catch {
+            // Failed gracefully
         }
 
         return nil
     }
 
-    private func downsample(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+    nonisolated private static func downsample(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
             return nil
@@ -947,7 +948,7 @@ final class RoomMediaPipeline {
         return createThumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
-    private func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+    nonisolated private static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
             return nil
@@ -955,7 +956,7 @@ final class RoomMediaPipeline {
         return createThumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
-    private func createThumbnail(from source: CGImageSource, maxPixelSize: CGFloat) -> UIImage? {
+    nonisolated private static func createThumbnail(from source: CGImageSource, maxPixelSize: CGFloat) -> UIImage? {
         let downsampleOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,

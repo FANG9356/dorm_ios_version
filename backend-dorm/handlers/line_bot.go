@@ -27,6 +27,22 @@ var (
 	lineChannelSecret      string
 )
 
+func linePublicBaseURL() string {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")), "/")
+	if base == "" {
+		return "https://dorminet.studio"
+	}
+	return base
+}
+
+func lineLiffID() string {
+	id := strings.TrimSpace(os.Getenv("LINE_LIFF_ID"))
+	if id == "" {
+		return "2010525486-cUOKPsCJ"
+	}
+	return id
+}
+
 func getLineToken() string {
 	lineConfigMu.RLock()
 	token := lineChannelAccessToken
@@ -262,9 +278,9 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 						"style": "primary",
 						"color": "#111827",
 						"action": map[string]interface{}{
-							"type": "uri",
+							"type":  "uri",
 							"label": "เปิดดูบริการรอบหอพัก",
-							"uri": "https://dorminet.studio/services",
+							"uri":   linePublicBaseURL() + "/services",
 						},
 					},
 				},
@@ -307,9 +323,9 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 						"style": "primary",
 						"color": "#111827",
 						"action": map[string]interface{}{
-							"type": "uri",
+							"type":  "uri",
 							"label": "เปิดหน้าข้อมูลของฉัน",
-							"uri": "https://liff.line.me/2010525486-cUOKPsCJ",
+							"uri":   "https://liff.line.me/" + lineLiffID(),
 						},
 					},
 				},
@@ -349,7 +365,7 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 			}
 
 			now := time.Now()
-			_, err = db.Exec("INSERT INTO maintenances (room_number, issue, status, reported_at, last_updated) VALUES (?, ?, 'รอดำเนินการ', ?, ?)", roomNumber, issue, now.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339Nano))
+			_, err = db.Exec("INSERT INTO maintenances (room_number, issue, status, reported_at, last_updated) VALUES (?, ?, 'รอดำเนินการ', ?, ?)", roomNumber, issue, now.UTC().Format(time.RFC3339), formatCanonicalUTCTimestamp(now))
 			if err != nil {
 				replyToLine(replyToken, "เกิดข้อผิดพลาดในการบันทึกข้อมูล กรุณาลองใหม่อีกครั้งค่ะ")
 				return
@@ -373,11 +389,11 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 	} else if botState == "maintenance_wait_text" {
 		if text != "เมนู" && text != "การเงิน" && text != "แจ้งซ่อม" && !strings.HasPrefix(text, "ผูกบัญชี") {
 			if text != "ข้าม" {
-				db.Exec("UPDATE maintenances SET issue = ?, last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", strings.TrimSpace(text), time.Now().UTC().Format(time.RFC3339Nano), roomNumber)
+				db.Exec("UPDATE maintenances SET issue = ?, last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", strings.TrimSpace(text), canonicalUTCTimestamp(), roomNumber)
 				publishLineChanges(master, db, accountID)
 				replyToLine(replyToken, "บันทึกรายละเอียดเพิ่มเติมเรียบร้อยค่ะ แอดมินจะรีบตรวจสอบและดำเนินการให้นะคะ")
 			} else {
-				db.Exec("UPDATE maintenances SET issue = 'แจ้งซ่อมผ่านรูปภาพ', last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", time.Now().UTC().Format(time.RFC3339Nano), roomNumber)
+				db.Exec("UPDATE maintenances SET issue = 'แจ้งซ่อมผ่านรูปภาพ', last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", canonicalUTCTimestamp(), roomNumber)
 				publishLineChanges(master, db, accountID)
 				replyToLine(replyToken, "รับเรื่องแจ้งซ่อมเรียบร้อยแล้วค่ะ แอดมินจะรีบตรวจสอบและส่งช่างเข้าไปดำเนินการให้นะคะ")
 			}
@@ -554,7 +570,7 @@ func handleImageMessage(master, db *sql.DB, accountID int, replyToken, lineUserI
 		if err != nil {
 			encodedSlips = []byte("[]")
 		}
-		res, err := db.Exec("UPDATE payments SET payment_status = ?, paid_amount = ?, slip_path = ?, slip_path_array = ?, slip_payload = ?, payment_date = ?, last_updated = ? WHERE payment_id = ? AND payment_status IN ('pending', 'partial')", newStatus, newPaidAmount, newFileName, string(encodedSlips), payload, time.Now().Format("2006-01-02"), time.Now().UTC().Format(time.RFC3339Nano), paymentID)
+		res, err := db.Exec("UPDATE payments SET payment_status = ?, paid_amount = ?, slip_path = ?, slip_path_array = ?, slip_payload = ?, payment_date = ?, last_updated = ? WHERE payment_id = ? AND payment_status IN ('pending', 'partial')", newStatus, newPaidAmount, newFileName, string(encodedSlips), payload, time.Now().Format("2006-01-02"), canonicalUTCTimestamp(), paymentID)
 		if err != nil {
 			replyToLine(replyToken, "เกิดข้อผิดพลาดในการอัปเดตข้อมูล")
 			return
@@ -575,23 +591,37 @@ func handleImageMessage(master, db *sql.DB, accountID int, replyToken, lineUserI
 
 		dateStr := time.Now().Format("02/01/2006 15:04")
 		receiptNo := fmt.Sprintf("REC-%05d", paymentID)
-		contents := buildSimpleReceiptFlexBubble(
-			"ใบเสร็จรับเงิน",
-			"RECEIPT",
-			receiptNo,
-			roomNumber,
-			dateStr,
-			fmt.Sprintf("%.2f บาท", amount),
-			replyMessage,
-			"#888888",
-		)
+		var contents map[string]interface{}
+		if isValid {
+			contents = buildSimpleReceiptFlexBubble(
+				"ใบเสร็จรับเงิน",
+				"RECEIPT",
+				receiptNo,
+				roomNumber,
+				dateStr,
+				fmt.Sprintf("%.2f บาท", amount),
+				replyMessage,
+				"#10B981",
+			)
+		} else {
+			contents = buildSimpleReceiptFlexBubble(
+				"รอตรวจสอบสลิป",
+				"PENDING VERIFICATION",
+				receiptNo,
+				roomNumber,
+				dateStr,
+				fmt.Sprintf("%.2f บาท", amount),
+				replyMessage,
+				"#D97706",
+			)
+		}
 		replyToLineWithFlexMessage(replyToken, replyMessage, contents)
 
 		db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 
 	} else if botState == "maintenance" {
 		now := time.Now()
-		_, err = db.Exec("INSERT INTO maintenances (room_number, issue, status, reported_at, issue_image, last_updated) VALUES (?, ?, 'รอดำเนินการ', ?, ?, ?)", roomNumber, "รอรายละเอียดเพิ่มเติม", now.UTC().Format(time.RFC3339), "/uploads/"+newFileName, now.UTC().Format(time.RFC3339Nano))
+		_, err = db.Exec("INSERT INTO maintenances (room_number, issue, status, reported_at, issue_image, last_updated) VALUES (?, ?, 'รอดำเนินการ', ?, ?, ?)", roomNumber, "รอรายละเอียดเพิ่มเติม", now.UTC().Format(time.RFC3339), "/uploads/"+newFileName, formatCanonicalUTCTimestamp(now))
 		if err != nil {
 			replyToLine(replyToken, "เกิดข้อผิดพลาดในการบันทึกข้อมูลแจ้งซ่อม กรุณาลองใหม่อีกครั้งค่ะ")
 			return
@@ -608,7 +638,7 @@ func handleImageMessage(master, db *sql.DB, accountID int, replyToken, lineUserI
 		}
 		newImages += "/uploads/" + newFileName
 
-		_, err = db.Exec("UPDATE maintenances SET issue_image = ?, last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", newImages, time.Now().UTC().Format(time.RFC3339Nano), roomNumber)
+		_, err = db.Exec("UPDATE maintenances SET issue_image = ?, last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", newImages, canonicalUTCTimestamp(), roomNumber)
 		if err != nil {
 			replyToLine(replyToken, "เกิดข้อผิดพลาดในการบันทึกรูปภาพ กรุณาลองใหม่อีกครั้งค่ะ")
 			return
@@ -628,7 +658,7 @@ func handleImageMessage(master, db *sql.DB, accountID int, replyToken, lineUserI
 		}
 		newImages += "/uploads/" + newFileName
 
-		_, err = db.Exec("UPDATE maintenances SET issue_image = ?, last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", newImages, time.Now().UTC().Format(time.RFC3339Nano), roomNumber)
+		_, err = db.Exec("UPDATE maintenances SET issue_image = ?, last_updated = ? WHERE id = (SELECT id FROM maintenances WHERE room_number = ? AND status = 'รอดำเนินการ' ORDER BY id DESC LIMIT 1)", newImages, canonicalUTCTimestamp(), roomNumber)
 		publishLineChanges(master, db, accountID)
 
 		if currentImages == "" {
@@ -682,7 +712,7 @@ func handleImageMessage(master, db *sql.DB, accountID int, replyToken, lineUserI
 			replyMsg = "ไม่สามารถตรวจสอบสลิปอัตโนมัติได้ ระบบได้รับสลิปค่าซ่อมแซมเรียบร้อยแล้ว แอดมินจะตรวจสอบและยืนยันให้อีกครั้งค่ะ"
 		}
 
-		res, err := db.Exec("UPDATE maintenances SET slip_path = ?, slip_payload = ?, status = ?, last_updated = ? WHERE id = ? AND status = 'รอตรวจสอบชำระเงิน'", newFileName, payload, newStatus, time.Now().UTC().Format(time.RFC3339Nano), maintID)
+		res, err := db.Exec("UPDATE maintenances SET slip_path = ?, slip_payload = ?, status = ?, last_updated = ? WHERE id = ? AND status = 'รอตรวจสอบชำระเงิน'", newFileName, payload, newStatus, canonicalUTCTimestamp(), maintID)
 		if err != nil {
 			_ = os.Remove(filePath)
 			replyToLine(replyToken, "เกิดข้อผิดพลาดในการอัปเดตข้อมูล")
@@ -1423,7 +1453,10 @@ func buildLineInvoiceFlexMessage(master *sql.DB, accountID int, invoice lineInvo
 	if payload == "" {
 		return bubble1
 	}
-	qrURL := "https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=" + url.QueryEscape(payload)
+	qrURL := SignedLineQRURL(payload)
+	if qrURL == "" {
+		return bubble1
+	}
 
 	bubble2 := buildLineInvoicePaymentBubble(invoice, qrURL, promptPayID, accountName, paymentType, bankAccount)
 
@@ -1649,13 +1682,13 @@ func handleMaintenanceQuoteDecision(master, db *sql.DB, accountID int, replyToke
 	// เพื่อให้ลูกบ้านชำระเงินก่อนที่ช่างจะมาซ่อม
 	nextStatus := "ปฏิเสธค่าใช้จ่าย"
 	approvedAt := ""
+	now := canonicalUTCTimestamp()
 	if approved {
 		nextStatus = "รอตรวจสอบชำระเงิน"
-		approvedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		approvedAt = now
 		// Fetch PromptPay ID from master DB for the superadmin
 		_ = master.QueryRow("SELECT COALESCE(promptpay_id, '') FROM admins WHERE id = ? AND role = 'superadmin'", accountID).Scan(&notification.PromptPayID)
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
 	result, err := db.Exec(`UPDATE maintenances SET status = ?, quote_approved_at = ?, last_updated = ?
 		WHERE id = ? AND status = 'รออนุมัติค่าใช้จ่าย'`, nextStatus, approvedAt, now, maintenanceID)
 	if err != nil {
@@ -1814,7 +1847,7 @@ func PushMaintenanceBillFlexMessage(lineUserID, maintID, roomNumber, issue strin
 func PushMaintenanceStatusFlexMessage(lineUserID, roomNumber, issue, status string) {
 	if err := sendMaintenanceStatusFlexMessage(maintenanceStatusNotification{
 		LineUserID: lineUserID, RoomNumber: roomNumber, Issue: issue, Status: status,
-		LastUpdated: time.Now().UTC().Format(time.RFC3339Nano),
+		LastUpdated: canonicalUTCTimestamp(),
 	}); err != nil {
 		fmt.Println("Error sending maintenance status flex message:", err)
 	}
@@ -1943,7 +1976,9 @@ func buildMaintenanceQuoteApprovedFlexMessage(notification maintenanceStatusNoti
 	var qrURL string
 	if promptPayID != "" {
 		payload := utils.GeneratePromptPayPayload(promptPayID, notification.Cost)
-		qrURL = "https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=" + url.QueryEscape(payload)
+		if payload != "" {
+			qrURL = SignedLineQRURL(payload)
+		}
 	}
 
 	detailRows := []interface{}{
@@ -2212,9 +2247,9 @@ func maintenanceStatusStep(status string) int {
 		return 2
 	case "ปฏิเสธค่าใช้จ่าย":
 		return 2
-	case "กำลังซ่อม":
-		return 3
 	case "รอตรวจสอบชำระเงิน":
+		return 3
+	case "กำลังซ่อม":
 		return 4
 	case "เสร็จสิ้น":
 		return 5

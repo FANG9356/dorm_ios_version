@@ -258,6 +258,16 @@ func (s lineSyncEnvelope) hasOperationalData() bool {
 	return len(s.Rooms) > 0 || len(s.Tenants) > 0 || len(s.Payments) > 0 || len(s.Maintenance) > 0 || len(s.RoomTypes) > 0
 }
 
+const canonicalUTCTimeFormat = "2006-01-02T15:04:05.000000000Z"
+
+func canonicalUTCTimestamp() string {
+	return time.Now().UTC().Format(canonicalUTCTimeFormat)
+}
+
+func formatCanonicalUTCTimestamp(t time.Time) string {
+	return t.UTC().Format(canonicalUTCTimeFormat)
+}
+
 // validateLineSnapshotForPush applies the workflow checks that can be decided
 // without mutating tenant data. It must run before sync_snapshots INSERT so an
 // invalid stale app state cannot become the latest immutable snapshot.
@@ -274,6 +284,31 @@ func validateLineSnapshotForPush(accountID int, payload []byte) error {
 			return errors.New("missing snapshotID")
 		}
 		return nil
+	}
+	for _, room := range snapshot.Rooms {
+		if strings.TrimSpace(room.ID) == "" {
+			return errors.New("room item missing id")
+		}
+	}
+	for _, tenant := range snapshot.Tenants {
+		if strings.TrimSpace(tenant.ID) == "" {
+			return errors.New("tenant item missing id")
+		}
+	}
+	for _, payment := range snapshot.Payments {
+		if strings.TrimSpace(payment.ID) == "" {
+			return errors.New("payment item missing id")
+		}
+	}
+	for _, maintenance := range snapshot.Maintenance {
+		if strings.TrimSpace(maintenance.ID) == "" {
+			return errors.New("maintenance item missing id")
+		}
+	}
+	for _, roomType := range snapshot.RoomTypes {
+		if strings.TrimSpace(roomType.ID) == "" {
+			return errors.New("roomType item missing id")
+		}
 	}
 	snapshot.Maintenance = normalizeMaintenanceSnapshots(snapshot.Maintenance)
 	tenantDB, err := GetTenantDB(accountID)
@@ -455,6 +490,23 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 		if strings.TrimSpace(payment.ID) != "" {
 			activePaymentIDs[payment.ID] = true
 		}
+		var existingPaymentLastUpdated string
+		hadExistingPayment := false
+		if strings.TrimSpace(payment.ID) != "" {
+			err = tx.QueryRow(`SELECT COALESCE(last_updated, '') FROM payments WHERE external_id = ?`, payment.ID).Scan(&existingPaymentLastUpdated)
+			switch {
+			case err == nil:
+				hadExistingPayment = true
+			case errors.Is(err, sql.ErrNoRows):
+				err = nil
+			default:
+				return fmt.Errorf("read previous payment timestamp: %w", err)
+			}
+		}
+		isNewerPayment := !hadExistingPayment || isNewerTimestamp(payment.LastUpdated, existingPaymentLastUpdated)
+		if !isNewerPayment {
+			continue
+		}
 		if strings.TrimSpace(payment.Month) != "" {
 			if payment.UserID > 0 {
 				_, err = tx.Exec(`DELETE FROM payments WHERE user_id = ? AND month = ? AND COALESCE(installment_phase, 0) = ? AND external_id != ?`,
@@ -481,8 +533,7 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 			 payment_plan=excluded.payment_plan, installment_phase=excluded.installment_phase,
 			 due_date=excluded.due_date, payment_status=excluded.payment_status,
 			 slip_path_array=excluded.slip_path_array, paid_amount=excluded.paid_amount,
-			 last_updated=excluded.last_updated
-			WHERE excluded.last_updated > payments.last_updated`,
+			 last_updated=excluded.last_updated`,
 			payment.UserID, payment.RoomNumber, payment.RentFee, payment.DepositFee, payment.WaterFee,
 			payment.ElectricFee, payment.CommonFee, payment.LateFee, payment.ApplianceFee, payment.Amount,
 			payment.Month, payment.PaymentDate, payment.Method, payment.SlipPath, payment.PaymentPlan,
@@ -513,7 +564,10 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 				return fmt.Errorf("read previous maintenance status: %w", err)
 			}
 		}
-		isNewerUpdate := !hadExistingMaintenance || maintenance.LastUpdated > previousLastUpdated
+		isNewerUpdate := !hadExistingMaintenance || isNewerTimestamp(maintenance.LastUpdated, previousLastUpdated)
+		if hadExistingMaintenance && !isNewerUpdate {
+			continue
+		}
 		if hadExistingMaintenance && isNewerUpdate {
 			if err := validateMaintenanceCostChange(previousStatus, maintenance.Status, previousCost, maintenance.Cost, quoteApprovedAt != ""); err != nil {
 				return fmt.Errorf("maintenance %s cost change: %w", maintenance.ID, err)
@@ -540,8 +594,7 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 			ON CONFLICT(external_id) WHERE external_id != '' DO UPDATE SET room_number=excluded.room_number, issue=excluded.issue,
 			 status=excluded.status, cost=excluded.cost, reported_at=excluded.reported_at,
 			 resolved_at=excluded.resolved_at, payment_method=excluded.payment_method,
-			 slip_path=excluded.slip_path, issue_image=excluded.issue_image, last_updated=excluded.last_updated
-			WHERE excluded.last_updated > maintenances.last_updated`,
+			 slip_path=excluded.slip_path, issue_image=excluded.issue_image, last_updated=excluded.last_updated`,
 			maintenance.RoomNumber, maintenance.Issue, maintenance.Status, maintenance.Cost,
 			maintenance.ReportedAt, maintenance.ResolvedAt, maintenance.PaymentMethod,
 			maintenance.SlipPath, maintenance.IssueImage, maintenance.LastUpdated, maintenance.ID)
@@ -820,7 +873,7 @@ func PublishLineTenantChanges(master, tenantDB *sql.DB, accountID int) error {
 		payload["snapshotID"] = "line-" + newLineSnapshotUUID()
 		payload["accountID"] = accountID
 		payload["version"] = nextVersion
-		payload["createdAt"] = now.Format(time.RFC3339Nano)
+		payload["createdAt"] = formatCanonicalUTCTimestamp(now)
 		payload["deviceID"] = "line-bot"
 		encoded, err := json.Marshal(payload)
 		if err != nil {
@@ -867,7 +920,7 @@ func ensureMaintenanceExternalIDs(db *sql.DB) error {
 	for _, id := range ids {
 		if _, err := db.Exec(`UPDATE maintenances SET external_id = ?,
 			last_updated = CASE WHEN COALESCE(last_updated, '') = '' THEN ? ELSE last_updated END
-			WHERE id = ? AND COALESCE(external_id, '') = ''`, newLineSnapshotUUID(), time.Now().UTC().Format(time.RFC3339Nano), id); err != nil {
+			WHERE id = ? AND COALESCE(external_id, '') = ''`, newLineSnapshotUUID(), canonicalUTCTimestamp(), id); err != nil {
 			return err
 		}
 	}
@@ -997,7 +1050,7 @@ func normalizeMaintenanceSnapshots(items []lineMaintenanceSnapshot) []lineMainte
 			continue
 		}
 		if index, exists := indexes[id]; exists {
-			if maintenanceTimestamp(item.LastUpdated).After(maintenanceTimestamp(result[index].LastUpdated)) {
+			if isNewerTimestamp(item.LastUpdated, result[index].LastUpdated) {
 				result[index] = item
 			}
 			continue
@@ -1019,7 +1072,7 @@ func normalizePaymentSnapshots(items []linePaymentSnapshot) []linePaymentSnapsho
 			continue
 		}
 		if index, exists := byID[id]; exists {
-			if item.LastUpdated > result[index].LastUpdated {
+			if isNewerTimestamp(item.LastUpdated, result[index].LastUpdated) {
 				result[index] = item
 			}
 			continue
@@ -1046,7 +1099,7 @@ func normalizePaymentSnapshots(items []linePaymentSnapshot) []linePaymentSnapsho
 			continue
 		}
 		if index, exists := bySlot[slotKey]; exists {
-			if item.LastUpdated > deduped[index].LastUpdated {
+			if isNewerTimestamp(item.LastUpdated, deduped[index].LastUpdated) {
 				deduped[index] = item
 			}
 			continue
@@ -1098,11 +1151,31 @@ func snapshotString(item map[string]interface{}, key string) string {
 }
 
 func maintenanceTimestamp(value string) time.Time {
-	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
-	if err != nil {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
 		return time.Time{}
 	}
-	return parsed
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if parsed, err := time.Parse(layout, trimmed); err == nil {
+			return parsed.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func isNewerTimestamp(candidate, existing string) bool {
+	candTS := maintenanceTimestamp(candidate)
+	existTS := maintenanceTimestamp(existing)
+	if !candTS.IsZero() && !existTS.IsZero() {
+		return candTS.After(existTS)
+	}
+	if !candTS.IsZero() && existTS.IsZero() {
+		return true
+	}
+	if candTS.IsZero() && !existTS.IsZero() {
+		return false
+	}
+	return strings.TrimSpace(candidate) > strings.TrimSpace(existing)
 }
 
 func setSnapshotField(item map[string]interface{}, key string, value interface{}) bool {

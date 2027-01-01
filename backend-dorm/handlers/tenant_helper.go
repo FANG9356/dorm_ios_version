@@ -7,15 +7,14 @@ import (
 	"strings"
 )
 
-// getTenantDB extracts the admin_id from the request context and returns
-// the corresponding tenant database connection. If no admin_id is found
-// or an error occurs, it returns the fallback (master) database.
-func getTenantDB(r *http.Request, fallback *sql.DB) *sql.DB {
-	tenant, err := RequestTenantDB(r, fallback)
-	if err == nil {
-		return tenant
+// Deprecated: use RequestTenantDB so callers fail closed with 403 Forbidden.
+// Never falls back to the master database.
+func getTenantDB(r *http.Request, master *sql.DB) *sql.DB {
+	tenant, err := RequestTenantDB(r, master)
+	if err != nil {
+		return nil
 	}
-	return fallback
+	return tenant
 }
 
 // RequestTenantDB resolves the authenticated admin to the owner database for

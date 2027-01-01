@@ -13,6 +13,7 @@ final class RoomType: Identifiable {
     var lateFee: Double = 0
     var lastUpdated: Date = Date()
     var isDirty: Bool = false
+    var isDeletedLocally: Bool = false
 
     init(name: String = "", price: Double = 0) {
         self.name = name

@@ -114,11 +114,12 @@ func RunMediaCleanup(masterDB *sql.DB, uploadsDir string) {
 
 func adminReferencesMedia(db *sql.DB, fileName string) (bool, error) {
 	withUploadPrefix := "/uploads/" + fileName
+	withLegacyProfilePrefix := "/uploads/profiles/" + fileName
 	var allowed bool
 	err := db.QueryRow(`SELECT EXISTS(
 		SELECT 1 FROM admins 
-		WHERE profile_image IN (?, ?)
-	)`, fileName, withUploadPrefix).Scan(&allowed)
+		WHERE profile_image IN (?, ?, ?)
+	)`, fileName, withUploadPrefix, withLegacyProfilePrefix).Scan(&allowed)
 	return allowed, err
 }
 

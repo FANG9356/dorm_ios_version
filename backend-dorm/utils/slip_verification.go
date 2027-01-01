@@ -130,8 +130,11 @@ func verifyWithSlipOK(file *os.File, apiUrl, apiKey string, expectedAmount float
 		return false, fmt.Sprintf("ยอดเงินในสลิป (%.2f) ไม่ตรงกับยอดที่เรียกเก็บ (%.2f)", result.Data.Amount, expectedAmount)
 	}
 
-	// Check receiver if expectedReceiver is provided (fail-closed)
-	if strings.TrimSpace(expectedReceiver) != "" {
+	// Check receiver (fail-closed when receiver is not configured)
+	if strings.TrimSpace(expectedReceiver) == "" {
+		return false, "บัญชีรับโอนของหอพักยังไม่ได้ตั้งค่า กรุณารอแอดมินตรวจสอบ"
+	}
+	{
 		cleanReceiverDigits := func(raw string) string {
 			var b strings.Builder
 			for _, r := range raw {

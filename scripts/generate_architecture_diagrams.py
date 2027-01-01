@@ -19,7 +19,7 @@ def create_drawio_xml():
         {"id": "lane_user", "name": "User (Admin / Tenant)", "x": 20, "w": 260},
         {"id": "lane_frontend", "name": "Frontend (iOS App &amp; LINE LIFF)", "x": 280, "w": 280},
         {"id": "lane_backend", "name": "Backend (Go REST API :4283)", "x": 560, "w": 280},
-        {"id": "lane_services", "name": "Services (Python OCR &amp; LINE API)", "x": 840, "w": 280},
+        {"id": "lane_services", "name": "Services (SlipOK / EasySlip &amp; LINE API)", "x": 840, "w": 280},
         {"id": "lane_server", "name": "Server &amp; DB (Debian Linux / SQLite)", "x": 1120, "w": 260},
     ]
 
@@ -120,14 +120,14 @@ def create_drawio_xml():
     add_node("node_line_dispatch", "Dispatch Flex Message Carousel<br>via LINE Messaging API", STYLE_ACTION, 880, 1010 + dy, 200, 46)
     add_node("node_tenant_receive", "Tenant Receives Bill &amp; QR<br>on LINE Official Account", STYLE_ACTION, 50, 1010 + dy, 200, 46)
 
-    # Phase 4: Payment Transfer & Dual-Engine OCR
+    # Phase 4: Payment Transfer & Automated Slip Verification
     add_node("node_tenant_pay", "Tenant Transfers Funds &amp;<br>Uploads Bank Slip Image", STYLE_ACTION, 50, 1090 + dy, 200, 46)
     add_node("node_liff_upload", "LINE LIFF Webview POSTs Slip<br>to /api/v1/bills/:id/pay", STYLE_ACTION, 320, 1090 + dy, 200, 46)
     add_node("node_save_upload", "Store Physical Image File in<br>/opt/dormitory/uploads/", STYLE_ACTION, 1150, 1090 + dy, 200, 46)
-    add_node("node_call_ocr", "Go API Calls Python OCR<br>Microservice (127.0.0.1:5001)", STYLE_ACTION, 600, 1170 + dy, 200, 46)
-    add_node("node_run_ocr", "Dual Engine Verification:<br>PaddleOCR + Tesseract", STYLE_ACTION, 880, 1170 + dy, 200, 46)
-    add_node("dec_ocr_valid", "Slip Valid &amp;<br>Amount Match &amp;<br>Ref Unique?", STYLE_DECISION, 900, 1245 + dy, 160, 65)
-    add_node("node_ocr_fail", "Flag Suspicious Slip &amp;<br>Alert Landlord for Manual Review", STYLE_ACTION, 600, 1255 + dy, 200, 46)
+    add_node("node_call_slip_api", "Go API Calls SlipOK / EasySlip<br>Verification Service", STYLE_ACTION, 600, 1170 + dy, 200, 46)
+    add_node("node_run_slip_verify", "Automated Slip Verification:<br>SlipOK / EasySlip API", STYLE_ACTION, 880, 1170 + dy, 200, 46)
+    add_node("dec_slip_valid", "Slip Valid &amp;<br>Amount Match &amp;<br>Ref Unique?", STYLE_DECISION, 900, 1245 + dy, 160, 65)
+    add_node("node_slip_fail", "Flag Suspicious Slip &amp;<br>Alert Landlord for Manual Review", STYLE_ACTION, 600, 1255 + dy, 200, 46)
     add_node("node_update_paid", "UPDATE bills SET status='paid'<br>in tenant_1.db", STYLE_ACTION, 1150, 1345 + dy, 200, 46)
     add_node("node_audit_log", "Append Immutable Record to<br>financial_audits (master.db)", STYLE_ACTION, 1150, 1420 + dy, 200, 46)
 
@@ -179,16 +179,16 @@ def create_drawio_xml():
     add_edge("e28", "node_gen_qr", "node_line_dispatch")
     add_edge("e29", "node_line_dispatch", "node_tenant_receive")
 
-    # Payment & OCR Edges
+    # Payment & Slip Verification Edges
     add_edge("e30", "node_tenant_receive", "node_tenant_pay")
     add_edge("e31", "node_tenant_pay", "node_liff_upload")
     add_edge("e32", "node_liff_upload", "node_save_upload")
-    add_edge("e33", "node_liff_upload", "node_call_ocr")
-    add_edge("e34", "node_call_ocr", "node_run_ocr")
-    add_edge("e35", "node_run_ocr", "dec_ocr_valid")
-    add_edge("e36", "dec_ocr_valid", "node_ocr_fail", "No", ";strokeColor=#b85450;fontColor=#b85450;")
-    add_edge("e37", "node_ocr_fail", "node_tenant_pay")
-    add_edge("e38", "dec_ocr_valid", "node_update_paid", "Yes", ";strokeColor=#82b366;fontColor=#274e13;")
+    add_edge("e33", "node_liff_upload", "node_call_slip_api")
+    add_edge("e34", "node_call_slip_api", "node_run_slip_verify")
+    add_edge("e35", "node_run_slip_verify", "dec_slip_valid")
+    add_edge("e36", "dec_slip_valid", "node_slip_fail", "No", ";strokeColor=#b85450;fontColor=#b85450;")
+    add_edge("e37", "node_slip_fail", "node_tenant_pay")
+    add_edge("e38", "dec_slip_valid", "node_update_paid", "Yes", ";strokeColor=#82b366;fontColor=#274e13;")
     add_edge("e39", "node_update_paid", "node_audit_log")
     add_edge("e40", "node_audit_log", "bar_join")
 
@@ -256,7 +256,7 @@ def generate_pure_svg():
 
     <!-- Lane 3: Services -->
     <rect x="840" y="90" width="280" height="44" fill="#f8f9fa" stroke="#000000" stroke-width="1.5" />
-    <text x="980" y="117" text-anchor="middle" font-size="13" font-weight="700" fill="#000000">Services (Python OCR &amp; LINE API)</text>
+    <text x="980" y="117" text-anchor="middle" font-size="13" font-weight="700" fill="#000000">Services (SlipOK / EasySlip &amp; LINE API)</text>
     <line x1="1120" y1="90" x2="1120" y2="1770" stroke="#000000" stroke-width="1.5" />
 
     <!-- Lane 4: Server &amp; DB -->
@@ -368,13 +368,13 @@ def generate_pure_svg():
     <!-- e32: LINE LIFF POST Slip -> Store Image File in uploads -->
     <path d="M 520 {1105+dy} L 1150 {1105+dy}" stroke="#000000" marker-end="url(#arrow)" />
 
-    <!-- e33: LINE LIFF POST Slip -> Go API Calls Python OCR -->
+    <!-- e33: LINE LIFF POST Slip -> Go API Calls SlipOK / EasySlip -->
     <path d="M 420 {1134+dy} L 420 {1193+dy} L 600 {1193+dy}" stroke="#000000" marker-end="url(#arrow)" />
 
-    <!-- e34: Go API Calls Python OCR -> Dual Engine PaddleOCR + Tesseract -->
+    <!-- e34: Go API Calls SlipOK / EasySlip -> Automated Verification -->
     <path d="M 800 {1193+dy} L 880 {1193+dy}" stroke="#000000" marker-end="url(#arrow)" />
 
-    <!-- e35: Dual OCR -> Slip Valid? -->
+    <!-- e35: Automated Slip Verification -> Slip Valid? -->
     <path d="M 980 {1216+dy} L 980 {1245+dy}" stroke="#000000" marker-end="url(#arrow)" />
 
     <!-- e36: Slip Valid [No] -> Flag Suspicious Slip -->
@@ -623,28 +623,28 @@ def generate_pure_svg():
       <text x="1250" y="{1124+dy}" text-anchor="middle" font-size="10" fill="#555555">in /opt/dormitory/uploads/</text>
     </g>
 
-    <!-- node_call_ocr -->
-    <g class="diagram-node" data-title="Call Python OCR">
+    <!-- node_call_slip_api -->
+    <g class="diagram-node" data-title="Call SlipOK / EasySlip">
       <rect x="600" y="{1170+dy}" width="200" height="46" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
-      <text x="700" y="{1189+dy}" text-anchor="middle" font-size="11" font-weight="600" fill="#000000">Go API Calls Python OCR</text>
-      <text x="700" y="{1204+dy}" text-anchor="middle" font-size="10" fill="#555555">Microservice (127.0.0.1:5001)</text>
+      <text x="700" y="{1189+dy}" text-anchor="middle" font-size="11" font-weight="600" fill="#000000">Go API Calls SlipOK / EasySlip</text>
+      <text x="700" y="{1204+dy}" text-anchor="middle" font-size="10" fill="#555555">Fail-Closed HTTPS Verification</text>
     </g>
 
-    <!-- node_run_ocr -->
-    <g class="diagram-node" data-title="Run Dual OCR">
+    <!-- node_run_slip_verify -->
+    <g class="diagram-node" data-title="Run Slip Verification">
       <rect x="880" y="{1170+dy}" width="200" height="46" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
-      <text x="980" y="{1189+dy}" text-anchor="middle" font-size="11" font-weight="600" fill="#000000">Dual Engine Verification:</text>
-      <text x="980" y="{1204+dy}" text-anchor="middle" font-size="10" fill="#555555">PaddleOCR + Tesseract</text>
+      <text x="980" y="{1189+dy}" text-anchor="middle" font-size="11" font-weight="600" fill="#000000">Automated Slip Verification:</text>
+      <text x="980" y="{1204+dy}" text-anchor="middle" font-size="10" fill="#555555">SlipOK / EasySlip API</text>
     </g>
 
-    <!-- dec_ocr_valid -->
-    <g class="diagram-node" data-title="OCR Decision">
+    <!-- dec_slip_valid -->
+    <g class="diagram-node" data-title="Slip Verification Decision">
       <polygon points="980,{1245+dy} 1060,{1277+dy} 980,{1310+dy} 900,{1277+dy}" fill="#fff2cc" stroke="#d6b656" stroke-width="1.5" />
       <text x="980" y="{1270+dy}" text-anchor="middle" font-size="10" font-weight="600" fill="#000000">Slip Valid &amp;</text>
       <text x="980" y="{1283+dy}" text-anchor="middle" font-size="10" font-weight="600" fill="#000000">Amount Match &amp; Ref?</text>
     </g>
 
-    <!-- node_ocr_fail -->
+    <!-- node_slip_fail -->
     <g class="diagram-node" data-title="Flag Invalid Slip">
       <rect x="600" y="{1255+dy}" width="200" height="46" rx="8" fill="#ffffff" stroke="#c62828" stroke-width="1.5" />
       <text x="700" y="{1274+dy}" text-anchor="middle" font-size="11" font-weight="600" fill="#c62828">Flag Suspicious Slip</text>

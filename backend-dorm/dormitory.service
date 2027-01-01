@@ -4,11 +4,18 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+User=dorminet
+Group=dorminet
+EnvironmentFile=-/opt/dormitory/.env
 WorkingDirectory=/opt/dormitory
 ExecStart=/opt/dormitory/server_debian
 Restart=always
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dormitory
 
 [Install]
 WantedBy=multi-user.target

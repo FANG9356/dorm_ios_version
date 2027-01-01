@@ -45,9 +45,47 @@ func IsSafeZipEntry(name string) (string, bool) {
 	return "", false
 }
 
+const defaultCORSAllowedOrigins = "https://dorminet.studio,https://liff.line.me"
+
+func allowedCORSOrigins() []string {
+	raw := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
+	if raw == "" {
+		raw = defaultCORSAllowedOrigins
+	}
+	parts := strings.Split(raw, ",")
+	origins := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimRight(strings.TrimSpace(part), "/")
+		if trimmed != "" {
+			origins = append(origins, trimmed)
+		}
+	}
+	return origins
+}
+
+// ApplyCORS validates the request Origin against CORS_ALLOWED_ORIGINS
+// (defaulting to https://dorminet.studio,https://liff.line.me) and sets
+// Access-Control-Allow-Origin + Vary: Origin without wildcarding.
+func ApplyCORS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	if r == nil {
+		return
+	}
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	if origin == "" {
+		return
+	}
+	for _, allowed := range allowedCORSOrigins() {
+		if allowed == origin {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			return
+		}
+	}
+}
+
 func EnableCORS(w http.ResponseWriter) {
-	origin := "*"
-	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, post-check=0, pre-check=0")

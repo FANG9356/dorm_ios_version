@@ -115,7 +115,7 @@ func TestLineInvoiceFlexMessageIncludesQRWhenDue(t *testing.T) {
 	message := string(encoded)
 
 	for _, expected := range []string{
-		"ช่องทางชำระเงิน", "สแกน QR Code เพื่อชำระเงิน", "096-195-0943", "ภคพล สุขมี", "api.qrserver.com",
+		"ช่องทางชำระเงิน", "สแกน QR Code เพื่อชำระเงิน", "096-195-0943", "ภคพล สุขมี", "/line-qr",
 	} {
 		if !strings.Contains(message, expected) {
 			t.Fatalf("Flex carousel missing %q: %s", expected, message)

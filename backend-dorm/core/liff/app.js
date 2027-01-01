@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const LIFF_ID = "2010525486-cUOKPsCJ";
+  const LIFF_ID = window.__DORMINET_LIFF_ID__ || "2010525486-cUOKPsCJ";
   const loading = document.getElementById("loading");
   const notice = document.getElementById("notice");
   const form = document.getElementById("link-form");

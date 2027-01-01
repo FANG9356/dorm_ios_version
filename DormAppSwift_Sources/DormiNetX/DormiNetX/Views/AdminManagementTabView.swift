@@ -2,11 +2,19 @@ import SwiftUI
 import PhotosUI
 
 struct AdminManagementTabView: View {
+    let previewAdmins: [Admin]?
     @State private var admins: [Admin] = []
     @State private var isLoading = true
     @State private var errorMessage: String = ""
     @State private var showErrorAlert = false
+
+    init(previewAdmins: [Admin]? = nil) {
+        self.previewAdmins = previewAdmins
+        _admins = State(initialValue: previewAdmins ?? [])
+        _isLoading = State(initialValue: previewAdmins == nil)
+    }
     
+    @AppStorage("userRole") private var currentUserRole: String = "admin"
     // For Add/Edit Modal
     @State private var showingAddAdmin = false
     @State private var editingAdmin: Admin? = nil
@@ -25,22 +33,24 @@ struct AdminManagementTabView: View {
                         .font(.custom("SukhumvitSet-Bold", size: 30))
                         .foregroundStyle(.primary)
                     Spacer()
-                    Button(action: {
-                        showingAddAdmin = true
-                    }) {
-                        HStack {
-                            Image(systemName: "plus.circle.fill")
-                            Text("เพิ่ม")
-                                .font(.custom("SukhumvitSet-Bold", size: 14))
+                    if currentUserRole == "superadmin" {
+                        Button(action: {
+                            showingAddAdmin = true
+                        }) {
+                            HStack {
+                                Image(systemName: "plus.circle.fill")
+                                Text("เพิ่ม")
+                                    .font(.custom("SukhumvitSet-Bold", size: 14))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(LinearGradient(colors: [.indigo, .purple], startPoint: .leading, endPoint: .trailing))
+                            .clipShape(Capsule())
+                            .shadow(color: .indigo.opacity(0.3), radius: 5, x: 0, y: 3)
                         }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(LinearGradient(colors: [.indigo, .purple], startPoint: .leading, endPoint: .trailing))
-                        .clipShape(Capsule())
-                        .shadow(color: .indigo.opacity(0.3), radius: 5, x: 0, y: 3)
+                        .buttonStyle(PressableButtonStyle())
                     }
-                    .buttonStyle(PressableButtonStyle())
                 }
 
                 Text("ดูแลสิทธิ์และข้อมูลเข้าสู่ระบบของผู้ใช้งานทั้งหมด \(admins.count) บัญชี")
@@ -153,6 +163,11 @@ struct AdminManagementTabView: View {
     }
     
     private func loadAdmins(showLoadingSpinner: Bool = false) async {
+        if let previewAdmins {
+            admins = previewAdmins
+            isLoading = false
+            return
+        }
         if showLoadingSpinner {
             isLoading = true
         }
@@ -543,19 +558,29 @@ struct EditAdminSheet: View {
                 }
             }
             .onAppear {
-                username = admin.username
-                email = admin.email
-                backupEmail = admin.backup_email ?? ""
-                role = admin.role
-                promptPayID = admin.promptpay_id ?? ""
-                paymentType = admin.payment_type ?? "promptpay"
-                bankAccount = admin.bank_account ?? ""
-                accountName = admin.account_name ?? ""
+                syncFields(from: admin)
             }
-            .onTapGesture {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            .onChange(of: admin.id) { _, _ in
+                syncFields(from: admin)
+            }
+            .onChange(of: admin.backup_email) { _, _ in
+                syncFields(from: admin)
             }
         }
+    }
+
+    private func syncFields(from admin: Admin) {
+        username = admin.username
+        email = admin.email
+        backupEmail = admin.backup_email ?? ""
+        role = admin.role
+        promptPayID = admin.promptpay_id ?? ""
+        paymentType = admin.payment_type ?? "promptpay"
+        bankAccount = admin.bank_account ?? ""
+        accountName = admin.account_name ?? ""
+        oldPassword = ""
+        newPassword = ""
+        errorMessage = nil
     }
     
     private func submit() async {
@@ -578,8 +603,7 @@ struct EditAdminSheet: View {
                 newPassword: newPassword.isEmpty ? nil : newPassword
             )
             if success {
-                let sessionAdminID = APIService.shared.currentSessionAdminID ?? UserDefaults.standard.integer(forKey: "adminID")
-                if admin.id == sessionAdminID {
+                if let sessionAdminID = APIService.shared.currentSessionAdminID, admin.id == sessionAdminID {
                     UserDefaults.standard.set(username, forKey: "userName")
                     if admin.role != "superadmin" && !backupEmail.isEmpty {
                         UserDefaults.standard.set(backupEmail, forKey: "userEmail")

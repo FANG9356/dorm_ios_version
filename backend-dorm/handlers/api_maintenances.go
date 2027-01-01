@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,13 +15,34 @@ import (
 
 func SetupMaintenanceRoutes(master, db *sql.DB) {
 	http.HandleFunc("/api/maintenances", func(w http.ResponseWriter, r *http.Request) {
-		db := getTenantDB(r, db)
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
 			return
 		}
+		switch r.Method {
+		case http.MethodGet, http.MethodPost, http.MethodPut:
+			if !IsOperationalRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		case http.MethodDelete:
+			if !IsServicesRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		tenantDB, err := RequestTenantDB(r, master)
+		if err != nil {
+			http.Error(w, "Tenant unavailable", http.StatusForbidden)
+			return
+		}
+		accountID := resolveRequestAccountID(master, r)
+
 		if r.Method == "GET" {
-		rows, err := db.Query(`SELECT id, room_number, issue, status, cost, reported_at,
+			rows, err := tenantDB.Query(`SELECT id, room_number, issue, status, cost, reported_at,
 			COALESCE(resolved_at, ''), COALESCE(payment_method, ''), COALESCE(slip_path, ''), COALESCE(issue_image, ''),
 			COALESCE(last_updated, ''), COALESCE(quote_approved_at, ''), COALESCE(external_id, '')
 			FROM maintenances ORDER BY CASE status
@@ -40,6 +60,7 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 					&m.LastUpdated, &m.QuoteApprovedAt, &m.ExternalID)
 				list = append(list, m)
 			}
+			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(list)
 		}
 		if r.Method == "POST" {
@@ -48,37 +69,46 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 				http.Error(w, "Invalid input", http.StatusBadRequest)
 				return
 			}
-			if _, err := db.Exec("INSERT INTO maintenances (room_number, issue, reported_at) VALUES (?, ?, ?)", m.RoomNumber, m.Issue, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			nowUTC := canonicalUTCTimestamp()
+			extID := strings.TrimSpace(m.ExternalID)
+			if extID == "" {
+				extID = newLineSnapshotUUID()
+			}
+			if _, err := tenantDB.Exec("INSERT INTO maintenances (room_number, issue, reported_at, last_updated, external_id) VALUES (?, ?, ?, ?, ?)", m.RoomNumber, m.Issue, nowUTC, nowUTC, extID); err != nil {
 				http.Error(w, "Database error", http.StatusInternalServerError)
 				return
 			}
-			db.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('Create', 'รับแจ้งซ่อมห้อง ' || ? || ' (' || ? || ')', ?)", m.RoomNumber, m.Issue, time.Now().Format("2006-01-02 15:04:05"))
+			tenantDB.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('Create', 'รับแจ้งซ่อมห้อง ' || ? || ' (' || ? || ')', ?)", m.RoomNumber, m.Issue, time.Now().Format("2006-01-02 15:04:05"))
 
-			// Push to all admins
-			go func() {
-				rows, _ := db.Query("SELECT line_user_id FROM admins WHERE line_user_id != ''")
-				if rows != nil {
-					defer rows.Close()
-					for rows.Next() {
-						var adminLineID string
-						rows.Scan(&adminLineID)
-						msg := fmt.Sprintf("🛠️ แจ้งซ่อมใหม่!\nห้อง: %s\nปัญหา: %s", m.RoomNumber, m.Issue)
-						PushLineMessage(adminLineID, msg)
-					}
-				}
-			}()
-
-			w.WriteHeader(http.StatusCreated)
-
-			_, accountID, _, _ := resolveSyncAccount(master, r)
-			if accountID == 0 {
-				if id, ok := r.Context().Value("admin_id").(int); ok {
-					accountID = id
-				}
-			}
+			var ownerEmail string
 			if accountID > 0 {
-				publishLineChanges(master, db, accountID)
+				_ = master.QueryRow("SELECT LOWER(TRIM(COALESCE(email, ''))) FROM admins WHERE id = ?", accountID).Scan(&ownerEmail)
 			}
+			var adminLineIDs []string
+			if ownerEmail != "" {
+				if adminRows, qErr := master.Query("SELECT line_user_id FROM admins WHERE LOWER(TRIM(email)) = ? AND COALESCE(line_user_id, '') != ''", ownerEmail); qErr == nil {
+					for adminRows.Next() {
+						var adminLineID string
+						if scanErr := adminRows.Scan(&adminLineID); scanErr == nil && strings.TrimSpace(adminLineID) != "" {
+							adminLineIDs = append(adminLineIDs, adminLineID)
+						}
+					}
+					adminRows.Close()
+				}
+			}
+			if len(adminLineIDs) > 0 {
+				msg := fmt.Sprintf("แจ้งซ่อมใหม่!\nห้อง: %s\nปัญหา: %s", m.RoomNumber, m.Issue)
+				go func(ids []string, text string) {
+					for _, adminLineID := range ids {
+						PushLineMessage(adminLineID, text)
+					}
+				}(adminLineIDs, msg)
+			}
+
+			if accountID > 0 {
+				publishLineChanges(master, tenantDB, accountID)
+			}
+			w.WriteHeader(http.StatusCreated)
 		}
 		if r.Method == "PUT" {
 			err := r.ParseMultipartForm(10 << 20)
@@ -89,8 +119,14 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 					return
 				}
 				var prevCost float64
-				var prevStatus, quoteApprovedAt string
-				db.QueryRow("SELECT cost, status, COALESCE(quote_approved_at, '') FROM maintenances WHERE id=?", m.ID).Scan(&prevCost, &prevStatus, &quoteApprovedAt)
+				var prevStatus, quoteApprovedAt, roomNumber, issue, reportedAt, resolvedAt, prevPaymentMethod string
+				if err := tenantDB.QueryRow(`SELECT cost, status, COALESCE(quote_approved_at, ''),
+					COALESCE(room_number, ''), COALESCE(issue, ''), COALESCE(reported_at, ''),
+					COALESCE(resolved_at, ''), COALESCE(payment_method, '')
+					FROM maintenances WHERE id=?`, m.ID).Scan(&prevCost, &prevStatus, &quoteApprovedAt, &roomNumber, &issue, &reportedAt, &resolvedAt, &prevPaymentMethod); err != nil {
+					http.Error(w, "Maintenance not found", http.StatusNotFound)
+					return
+				}
 				if err := validateMaintenanceAppTransition(prevStatus, m.Status, m.Cost, quoteApprovedAt != ""); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
@@ -99,29 +135,38 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}
-				if m.Status == "รออนุมัติค่าใช้จ่าย" && !maintenanceHasLineRecipient(db, fmt.Sprintf("%v", m.ID)) {
+				if m.Status == "รออนุมัติค่าใช้จ่าย" && !maintenanceHasLineRecipient(tenantDB, fmt.Sprintf("%v", m.ID)) {
 					http.Error(w, "maintenance quote requires a linked LINE resident", http.StatusConflict)
 					return
 				}
 
+				nowUTC := canonicalUTCTimestamp()
+				newResolvedAt := resolvedAt
 				if m.Status == "เสร็จสิ้น" {
-					if _, err := db.Exec("UPDATE maintenances SET status=?, cost=?, resolved_at=? WHERE id=?", m.Status, m.Cost, time.Now().UTC().Format(time.RFC3339), m.ID); err != nil {
+					newResolvedAt = nowUTC
+					if _, err := tenantDB.Exec("UPDATE maintenances SET status=?, cost=?, resolved_at=?, last_updated=? WHERE id=?", m.Status, m.Cost, newResolvedAt, nowUTC, m.ID); err != nil {
 						http.Error(w, "Database error", http.StatusInternalServerError)
 						return
 					}
 				} else {
-					if _, err := db.Exec("UPDATE maintenances SET status=?, cost=? WHERE id=?", m.Status, m.Cost, m.ID); err != nil {
+					if _, err := tenantDB.Exec("UPDATE maintenances SET status=?, cost=?, last_updated=? WHERE id=?", m.Status, m.Cost, nowUTC, m.ID); err != nil {
 						http.Error(w, "Database error", http.StatusInternalServerError)
 						return
 					}
 				}
 				if m.Status == "รออนุมัติค่าใช้จ่าย" && prevStatus != m.Status {
-					db.Exec("UPDATE maintenances SET quote_approved_at = '' WHERE id = ?", m.ID)
+					tenantDB.Exec("UPDATE maintenances SET quote_approved_at = '' WHERE id = ?", m.ID)
 				}
-				// Bug 4 Fix: Trigger LINE notification immediately after status change
-				// instead of waiting for next iOS snapshot push.
-				if prevStatus != m.Status {
+				if strings.TrimSpace(prevStatus) != strings.TrimSpace(m.Status) {
+					paymentMethod := strings.TrimSpace(m.PaymentMethod)
+					if paymentMethod == "" {
+						paymentMethod = prevPaymentMethod
+					}
+					enqueueMaintenanceStatusChange(master, tenantDB, accountID, fmt.Sprintf("%v", m.ID), roomNumber, issue, m.Status, m.Cost, reportedAt, newResolvedAt, paymentMethod, nowUTC)
 					go ProcessPendingLineNotifications(master)
+				}
+				if accountID > 0 {
+					publishLineChanges(master, tenantDB, accountID)
 				}
 				w.WriteHeader(http.StatusOK)
 			} else {
@@ -139,14 +184,21 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 						ext := filepath.Ext(header.Filename)
 						fileName := fmt.Sprintf("maint_%d_%d%s", time.Now().Unix(), time.Now().Nanosecond(), ext)
 						if err := utils.SaveUploadedFile(file, filepath.Join("uploads", fileName)); err == nil {
+							RecordMediaOwner(master, fileName, accountID)
 							slipPath = fileName
 						}
 					}
 				}
 
 				var prevCost float64
-				var prevStatus, quoteApprovedAt string
-				db.QueryRow("SELECT cost, status, COALESCE(quote_approved_at, '') FROM maintenances WHERE id=?", id).Scan(&prevCost, &prevStatus, &quoteApprovedAt)
+				var prevStatus, quoteApprovedAt, roomNumber, issue, reportedAt, resolvedAt, prevPaymentMethod string
+				if err := tenantDB.QueryRow(`SELECT cost, status, COALESCE(quote_approved_at, ''),
+					COALESCE(room_number, ''), COALESCE(issue, ''), COALESCE(reported_at, ''),
+					COALESCE(resolved_at, ''), COALESCE(payment_method, '')
+					FROM maintenances WHERE id=?`, id).Scan(&prevCost, &prevStatus, &quoteApprovedAt, &roomNumber, &issue, &reportedAt, &resolvedAt, &prevPaymentMethod); err != nil {
+					http.Error(w, "Maintenance not found", http.StatusNotFound)
+					return
+				}
 				if err := validateMaintenanceAppTransition(prevStatus, status, cost, quoteApprovedAt != ""); err != nil {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
@@ -155,62 +207,68 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 					http.Error(w, err.Error(), http.StatusConflict)
 					return
 				}
-				if status == "รออนุมัติค่าใช้จ่าย" && !maintenanceHasLineRecipient(db, id) {
+				if status == "รออนุมัติค่าใช้จ่าย" && !maintenanceHasLineRecipient(tenantDB, id) {
 					http.Error(w, "maintenance quote requires a linked LINE resident", http.StatusConflict)
 					return
 				}
 
+				nowUTC := canonicalUTCTimestamp()
+				newResolvedAt := resolvedAt
 				if status == "เสร็จสิ้น" {
+					newResolvedAt = nowUTC
 					if slipPath != "" {
-						_, err = db.Exec("UPDATE maintenances SET status=?, cost=?, resolved_at=?, payment_method=?, slip_path=? WHERE id=?", status, cost, time.Now().UTC().Format(time.RFC3339), paymentMethod, slipPath, id)
+						_, err = tenantDB.Exec("UPDATE maintenances SET status=?, cost=?, resolved_at=?, payment_method=?, slip_path=?, last_updated=? WHERE id=?", status, cost, newResolvedAt, paymentMethod, slipPath, nowUTC, id)
 					} else {
-						_, err = db.Exec("UPDATE maintenances SET status=?, cost=?, resolved_at=?, payment_method=? WHERE id=?", status, cost, time.Now().UTC().Format(time.RFC3339), paymentMethod, id)
+						_, err = tenantDB.Exec("UPDATE maintenances SET status=?, cost=?, resolved_at=?, payment_method=?, last_updated=? WHERE id=?", status, cost, newResolvedAt, paymentMethod, nowUTC, id)
 					}
 				} else {
-					_, err = db.Exec("UPDATE maintenances SET status=?, cost=? WHERE id=?", status, cost, id)
+					if slipPath != "" {
+						_, err = tenantDB.Exec("UPDATE maintenances SET status=?, cost=?, slip_path=?, last_updated=? WHERE id=?", status, cost, slipPath, nowUTC, id)
+					} else {
+						_, err = tenantDB.Exec("UPDATE maintenances SET status=?, cost=?, last_updated=? WHERE id=?", status, cost, nowUTC, id)
+					}
 				}
 				if err != nil {
 					http.Error(w, "Database error", http.StatusInternalServerError)
 					return
 				}
 				if status == "รออนุมัติค่าใช้จ่าย" && prevStatus != status {
-					db.Exec("UPDATE maintenances SET quote_approved_at = '' WHERE id = ?", id)
+					tenantDB.Exec("UPDATE maintenances SET quote_approved_at = '' WHERE id = ?", id)
 				}
 
-				// Push receipt flex message for cash-verified payment
+				// Push receipt flex message for bank-verified payment
 				if prevStatus == "รอตรวจสอบชำระเงิน" && status == "เสร็จสิ้น" && paymentMethod == "โอนเงิน" {
-					go func() {
-						var roomNumber, lineUserID string
-						db.QueryRow("SELECT m.room_number, COALESCE(u.line_user_id, '') FROM maintenances m LEFT JOIN users u ON m.room_number = u.room_number WHERE m.id=?", id).Scan(&roomNumber, &lineUserID)
-						if lineUserID != "" {
-							dateStr := time.Now().Format("02/01/2006 15:04")
-							var dbSlipPath string
-							db.QueryRow("SELECT COALESCE(slip_path, '') FROM maintenances WHERE id=?", id).Scan(&dbSlipPath)
-							imageURL := ""
-							if dbSlipPath != "" {
-								baseURL := GetBaseURLFromWebhook()
-								if baseURL == "" {
-									baseURL = "https://" + r.Host
-								}
-								imageURL, _ = SignedLineMediaURL(baseURL, dbSlipPath, time.Now())
+					var recRoomNumber, lineUserID, dbSlipPath string
+					_ = tenantDB.QueryRow(`SELECT m.room_number, COALESCE(u.line_user_id, ''), COALESCE(m.slip_path, '')
+						FROM maintenances m
+						LEFT JOIN users u ON m.room_number = u.room_number AND u.status IN ('กำลังพักอาศัย', 'จอง')
+						WHERE m.id=?
+						ORDER BY CASE u.status WHEN 'กำลังพักอาศัย' THEN 0 ELSE 1 END
+						LIMIT 1`, id).Scan(&recRoomNumber, &lineUserID, &dbSlipPath)
+					if lineUserID != "" {
+						dateStr := time.Now().Format("02/01/2006 15:04")
+						imageURL := ""
+						if dbSlipPath != "" {
+							baseURL := GetBaseURLFromWebhook()
+							if baseURL == "" {
+								baseURL = "https://" + r.Host
 							}
-							PushReceiptFlexMessage(lineUserID, fmt.Sprintf("%v", id), roomNumber, dateStr, cost, imageURL)
+							imageURL, _ = SignedLineMediaURL(baseURL, dbSlipPath, time.Now())
 						}
-					}()
+						go PushReceiptFlexMessage(lineUserID, fmt.Sprintf("%v", id), recRoomNumber, dateStr, cost, imageURL)
+					}
 				}
-				// Bug 4 Fix: Trigger LINE notification immediately after any status change
-				if prevStatus != status {
+				if strings.TrimSpace(prevStatus) != strings.TrimSpace(status) {
+					effectiveMethod := strings.TrimSpace(paymentMethod)
+					if effectiveMethod == "" {
+						effectiveMethod = prevPaymentMethod
+					}
+					enqueueMaintenanceStatusChange(master, tenantDB, accountID, id, roomNumber, issue, status, cost, reportedAt, newResolvedAt, effectiveMethod, nowUTC)
 					go ProcessPendingLineNotifications(master)
 				}
 
-				_, accountID, _, _ := resolveSyncAccount(master, r)
-				if accountID == 0 {
-					if id, ok := r.Context().Value("admin_id").(int); ok {
-						accountID = id
-					}
-				}
 				if accountID > 0 {
-					publishLineChanges(master, db, accountID)
+					publishLineChanges(master, tenantDB, accountID)
 				}
 
 				w.WriteHeader(http.StatusOK)
@@ -222,13 +280,13 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 
 			// ดึงชื่อไฟล์จาก DB เพื่อป้องกัน IDOR และ Path Traversal
 			var expectedFilename string
-			db.QueryRow("SELECT COALESCE(slip_path, '') FROM maintenances WHERE id = ?", id).Scan(&expectedFilename)
+			tenantDB.QueryRow("SELECT COALESCE(slip_path, '') FROM maintenances WHERE id = ?", id).Scan(&expectedFilename)
 
 			if filename != "" {
 				// ลบเฉพาะรูปภาพ
 				if expectedFilename != "" && expectedFilename == filename {
-					os.Remove(filepath.Join("uploads", filepath.Base(expectedFilename)))
-					if _, err := db.Exec("UPDATE maintenances SET slip_path = '' WHERE id = ?", id); err != nil {
+					safeRemoveTenantUpload(master, expectedFilename, accountID)
+					if _, err := tenantDB.Exec("UPDATE maintenances SET slip_path = '', last_updated = ? WHERE id = ?", canonicalUTCTimestamp(), id); err != nil {
 						http.Error(w, "Database error", http.StatusInternalServerError)
 						return
 					}
@@ -239,29 +297,23 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 			} else {
 				// ลบรายการแจ้งซ่อมทั้งหมด (ต้องลบไฟล์ภาพทิ้งด้วยถ้ามี)
 				if expectedFilename != "" {
-					os.Remove(filepath.Join("uploads", filepath.Base(expectedFilename)))
+					safeRemoveTenantUpload(master, expectedFilename, accountID)
 				}
 				var issueImage string
-				db.QueryRow("SELECT COALESCE(issue_image, '') FROM maintenances WHERE id = ?", id).Scan(&issueImage)
+				tenantDB.QueryRow("SELECT COALESCE(issue_image, '') FROM maintenances WHERE id = ?", id).Scan(&issueImage)
 				if issueImage != "" {
 					images := strings.Split(issueImage, ",")
 					for _, img := range images {
-						os.Remove(filepath.Join("uploads", filepath.Base(img)))
+						safeRemoveTenantUpload(master, img, accountID)
 					}
 				}
-				if _, err := db.Exec("DELETE FROM maintenances WHERE id = ?", id); err != nil {
+				if _, err := tenantDB.Exec("DELETE FROM maintenances WHERE id = ?", id); err != nil {
 					http.Error(w, "Database error", http.StatusInternalServerError)
 					return
 				}
 			}
-			_, accountID, _, _ := resolveSyncAccount(master, r)
-			if accountID == 0 {
-				if id, ok := r.Context().Value("admin_id").(int); ok {
-					accountID = id
-				}
-			}
 			if accountID > 0 {
-				publishLineChanges(master, db, accountID)
+				publishLineChanges(master, tenantDB, accountID)
 			}
 
 			w.WriteHeader(http.StatusOK)
@@ -277,32 +329,32 @@ func maintenanceHasLineRecipient(db *sql.DB, maintenanceID string) bool {
 	return err == nil && count > 0
 }
 
-// [เพิ่มใหม่] ฟังก์ชันสำหรับแจ้งเตือนลูกบ้านเมื่อสถานะแจ้งซ่อมเปลี่ยน
-func notifyMaintenanceStatus(db *sql.DB, maintID string, status string) {
-	if status == "รอดำเนินการ" {
-		return // ไม่ต้องแจ้งถ้าเพิ่งกลับมารอดำเนินการ (หรือแจ้งก็ได้ แต่ปกติจะแจ้งแค่ตอนกำลังทำกับเสร็จ)
-	}
-	var notification maintenanceStatusNotification
-	err := db.QueryRow(`SELECT CAST(id AS TEXT), room_number, issue, status, cost,
-		COALESCE(reported_at, ''), COALESCE(resolved_at, ''), COALESCE(payment_method, ''), COALESCE(last_updated, '')
-		FROM maintenances WHERE id = ?`, maintID).Scan(
-		&notification.MaintenanceID, &notification.RoomNumber, &notification.Issue,
-		&notification.Status, &notification.Cost, &notification.ReportedAt,
-		&notification.ResolvedAt, &notification.PaymentMethod, &notification.LastUpdated,
-	)
-	if err != nil {
+func enqueueMaintenanceStatusChange(master, tenantDB *sql.DB, accountID int, maintID, roomNumber, issue, status string, cost float64, reportedAt, resolvedAt, paymentMethod, lastUpdated string) {
+	if master == nil || tenantDB == nil || accountID <= 0 {
 		return
 	}
-
 	var lineUserID string
-	err = db.QueryRow(`SELECT line_user_id FROM users WHERE room_number = ?
-		AND status IN ('กำลังพักอาศัย','จอง')
-		AND line_user_id IS NOT NULL AND line_user_id != ''
-		LIMIT 1`, notification.RoomNumber).Scan(&lineUserID)
-	if err == nil && lineUserID != "" {
-		notification.LineUserID = lineUserID
-		if err := sendMaintenanceStatusFlexMessage(notification); err != nil {
-			fmt.Println("Error sending maintenance status flex message:", err)
-		}
+	err := tenantDB.QueryRow(`SELECT COALESCE(line_user_id, '') FROM users
+		WHERE room_number = ? AND line_user_id != ''
+			AND status IN ('กำลังพักอาศัย', 'จอง')
+		ORDER BY CASE status WHEN 'กำลังพักอาศัย' THEN 0 ELSE 1 END
+		LIMIT 1`, roomNumber).Scan(&lineUserID)
+	if err != nil || strings.TrimSpace(lineUserID) == "" {
+		return
+	}
+	if err := EnqueueMaintenanceStatusNotification(master, accountID, maintenanceStatusNotification{
+		EventKey:      fmt.Sprintf("maintenance:%d:%s:%s:%s", accountID, maintID, lastUpdated, status),
+		MaintenanceID: maintID,
+		LineUserID:    lineUserID,
+		RoomNumber:    roomNumber,
+		Issue:         issue,
+		Status:        status,
+		Cost:          cost,
+		ReportedAt:    reportedAt,
+		ResolvedAt:    resolvedAt,
+		PaymentMethod: paymentMethod,
+		LastUpdated:   lastUpdated,
+	}); err != nil {
+		fmt.Println("Error enqueuing maintenance status notification:", err)
 	}
 }

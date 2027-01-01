@@ -15,10 +15,12 @@ import (
 )
 
 type SyncAuthRequest struct {
-	Name     string `json:"name,omitempty"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Role     string `json:"role,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	Role       string `json:"role,omitempty"`
+	OTP        string `json:"otp,omitempty"`
+	InviteCode string `json:"invite_code,omitempty"`
 }
 
 type SyncSnapshotRequest struct {
@@ -43,13 +45,19 @@ func resolveAdminAccount(db *sql.DB, adminID int) (int, string, error) {
 	accountID := adminID
 	if email != "" {
 		var ownerID int
-		err := db.QueryRow("SELECT id FROM admins WHERE email = ? AND role = 'superadmin' ORDER BY id ASC LIMIT 1", email).Scan(&ownerID)
+		err := db.QueryRow("SELECT id FROM admins WHERE LOWER(TRIM(email)) = ? AND role = 'superadmin' ORDER BY id ASC LIMIT 1", email).Scan(&ownerID)
 		if err == nil && ownerID > 0 {
 			accountID = ownerID
 		}
 	}
 
 	return accountID, email, nil
+}
+
+// ResolveRequestAccountID resolves the owning superadmin account_id for an authenticated request.
+func ResolveRequestAccountID(db *sql.DB, r *http.Request) (int, error) {
+	_, accountID, _, err := resolveSyncAccount(db, r)
+	return accountID, err
 }
 
 func resolveSyncAccount(db *sql.DB, r *http.Request) (int, int, string, error) {
@@ -167,6 +175,7 @@ func writeLatestSnapshotMeta(db *sql.DB, w http.ResponseWriter, accountID int, e
 }
 
 func SetupSyncRoutes(db *sql.DB) {
+	http.HandleFunc("/api/auth/register/request-otp", RequestSignupOTPHandler(db))
 	http.HandleFunc("/api/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
@@ -178,11 +187,25 @@ func SetupSyncRoutes(db *sql.DB) {
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
 		var req SyncAuthRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
+
+		authHeader := r.Header.Get("Authorization")
+		if authHeader == "" {
+			completePublicSignup(db, w, r, publicSignupRequest{
+				Name:       req.Name,
+				Email:      req.Email,
+				Password:   req.Password,
+				OTP:        req.OTP,
+				InviteCode: req.InviteCode,
+			}, 365*24*time.Hour)
+			return
+		}
+
 		if !allowRequestAttempt(r, "sync-register", 5, time.Hour) {
 			http.Error(w, "Too many registration attempts", http.StatusTooManyRequests)
 			return
@@ -195,15 +218,86 @@ func SetupSyncRoutes(db *sql.DB) {
 			return
 		}
 
-		// Check for existing username
+		// Internal staff creation: fail closed on invalid/expired/non-superadmin token
+		parts := strings.Fields(authHeader)
+		if len(parts) != 2 || parts[0] != "Bearer" {
+			http.Error(w, `{"status":"error","message":"Unauthorized: Invalid Authorization header"}`, http.StatusUnauthorized)
+			return
+		}
+		claims, currentRole, authErr := authenticateSession(db, parts[1])
+		if authErr != nil {
+			http.Error(w, `{"status":"error","message":"Unauthorized: Invalid or Expired Token"}`, http.StatusUnauthorized)
+			return
+		}
+		if currentRole != "superadmin" {
+			http.Error(w, `{"status":"error","message":"Forbidden: Superadmin access required"}`, http.StatusForbidden)
+			return
+		}
+		superadminID := claims.AdminID
+		var superadminEmail string
+		if scanErr := db.QueryRow("SELECT COALESCE(email, '') FROM admins WHERE id = ?", superadminID).Scan(&superadminEmail); scanErr != nil || strings.TrimSpace(superadminEmail) == "" {
+			http.Error(w, `{"status":"error","message":"Forbidden: Superadmin account scope unavailable"}`, http.StatusForbidden)
+			return
+		}
+
+		// Check for existing username/email/backup_email collision
 		var count int
-		err := db.QueryRow("SELECT COUNT(*) FROM admins WHERE username = ?", req.Name).Scan(&count)
-		if err == nil && count > 0 {
+		err := db.QueryRow(`SELECT COUNT(*) FROM admins
+			WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(backup_email)) = LOWER(TRIM(?))`, req.Name, req.Name, req.Name).Scan(&count)
+		if err != nil {
+			http.Error(w, "Database error", http.StatusInternalServerError)
+			return
+		}
+		if count > 0 {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"status":  "error",
-				"message": "ชื่อผู้ใช้นี้ถูกใช้งานแล้ว",
+				"message": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว",
+			})
+			return
+		}
+
+		roleToInsert := req.Role
+		if roleToInsert == "" {
+			roleToInsert = "admin" // Default staff role
+		}
+		roleToInsert = strings.ToLower(strings.TrimSpace(roleToInsert))
+		if !validStaffRole(roleToInsert) {
+			http.Error(w, "Invalid staff role", http.StatusBadRequest)
+			return
+		}
+		primaryEmail := strings.ToLower(strings.TrimSpace(superadminEmail))
+		backupEmail := req.Email
+
+		if strings.EqualFold(req.Email, primaryEmail) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":  "error",
+				"message": "ไม่สามารถใช้อีเมลเดียวกับเจ้าของหอพักได้ กรุณาใช้อีเมลอื่น",
+			})
+			return
+		}
+
+		var backupExists bool
+		if err := db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM admins
+			WHERE LOWER(TRIM(backup_email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(email)) = LOWER(TRIM(?))
+			   OR LOWER(TRIM(username)) = LOWER(TRIM(?))
+		)`, req.Email, req.Email, req.Email).Scan(&backupExists); err != nil {
+			http.Error(w, "Database error", http.StatusInternalServerError)
+			return
+		}
+		if backupExists {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":  "error",
+				"message": "ชื่อผู้ใช้หรืออีเมลนี้ถูกใช้งานแล้ว",
 			})
 			return
 		}
@@ -214,102 +308,7 @@ func SetupSyncRoutes(db *sql.DB) {
 			return
 		}
 
-		// Check for Authorization header to determine if it's an internal staff creation
-		authHeader := r.Header.Get("Authorization")
-		var isInternalCreation bool
-		var superadminEmail string
-		var superadminID int
-
-		if authHeader != "" {
-			// Internal staff creation: fail closed on invalid/expired/non-superadmin token
-			parts := strings.Fields(authHeader)
-			if len(parts) != 2 || parts[0] != "Bearer" {
-				http.Error(w, `{"status":"error","message":"Unauthorized: Invalid Authorization header"}`, http.StatusUnauthorized)
-				return
-			}
-			claims, currentRole, authErr := authenticateSession(db, parts[1])
-			if authErr != nil {
-				http.Error(w, `{"status":"error","message":"Unauthorized: Invalid or Expired Token"}`, http.StatusUnauthorized)
-				return
-			}
-			if currentRole != "superadmin" {
-				http.Error(w, `{"status":"error","message":"Forbidden: Superadmin access required"}`, http.StatusForbidden)
-				return
-			}
-			superadminID = claims.AdminID
-			if scanErr := db.QueryRow("SELECT COALESCE(email, '') FROM admins WHERE id = ?", superadminID).Scan(&superadminEmail); scanErr != nil || strings.TrimSpace(superadminEmail) == "" {
-				http.Error(w, `{"status":"error","message":"Forbidden: Superadmin account scope unavailable"}`, http.StatusForbidden)
-				return
-			}
-			isInternalCreation = true
-		}
-
-		var roleToInsert string
-		var primaryEmail string
-		var backupEmail string
-
-		if isInternalCreation {
-			// Option A (Staff): Primary email is superadmin's email, backup email is staff's email
-			roleToInsert = req.Role
-			if roleToInsert == "" {
-				roleToInsert = "admin" // Default staff role
-			}
-			roleToInsert = strings.ToLower(strings.TrimSpace(roleToInsert))
-			if !validStaffRole(roleToInsert) {
-				http.Error(w, "Invalid staff role", http.StatusBadRequest)
-				return
-			}
-			primaryEmail = superadminEmail
-			backupEmail = req.Email // The email sent from AddAdminSheet
-
-			// Check: staff email must not be the same as superadmin's email
-			if strings.EqualFold(req.Email, superadminEmail) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				json.NewEncoder(w).Encode(map[string]interface{}{
-					"status":  "error",
-					"message": "ไม่สามารถใช้อีเมลเดียวกับเจ้าของหอพักได้ กรุณาใช้อีเมลอื่น",
-				})
-				return
-			}
-
-			// Check: staff email must not already be used by another admin
-			var backupExists bool
-			db.QueryRow("SELECT EXISTS(SELECT 1 FROM admins WHERE backup_email = ? OR email = ?)", req.Email, req.Email).Scan(&backupExists)
-			if backupExists {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				json.NewEncoder(w).Encode(map[string]interface{}{
-					"status":  "error",
-					"message": "อีเมลนี้ถูกใช้งานแล้ว กรุณาใช้อีเมลอื่น",
-				})
-				return
-			}
-		} else {
-			// Option A (Public Signup): New Superadmin and New Dorm
-			roleToInsert = "superadmin"
-			primaryEmail = strings.ToLower(strings.TrimSpace(req.Email))
-			backupEmail = ""
-
-			// Ensure primary email doesn't already exist for any admin
-			var emailExists bool
-			db.QueryRow("SELECT EXISTS(SELECT 1 FROM admins WHERE email = ? OR backup_email = ?)", primaryEmail, primaryEmail).Scan(&emailExists)
-			if emailExists {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				json.NewEncoder(w).Encode(map[string]interface{}{
-					"status":  "error",
-					"message": "อีเมลนี้ถูกใช้งานแล้ว กรุณาใช้อีเมลอื่น",
-				})
-				return
-			}
-		}
-
-		dormCode := ""
-		if !isInternalCreation {
-			dormCode = generateUniqueDormCode(db)
-		}
-		result, err := db.Exec("INSERT INTO admins (username, email, backup_email, password, role, dorm_code) VALUES (?, ?, ?, ?, ?, ?)", req.Name, primaryEmail, backupEmail, string(hashedPassword), roleToInsert, dormCode)
+		result, err := db.Exec("INSERT INTO admins (username, email, backup_email, password, role, dorm_code) VALUES (?, ?, ?, ?, ?, '')", req.Name, primaryEmail, backupEmail, string(hashedPassword), roleToInsert)
 		if err != nil {
 			log.Printf("Registration INSERT error: %v", err)
 			w.Header().Set("Content-Type", "application/json")
@@ -322,12 +321,6 @@ func SetupSyncRoutes(db *sql.DB) {
 		}
 
 		adminID, _ := result.LastInsertId()
-
-		if !isInternalCreation {
-			// Auto-initialize tenant DB ONLY for new superadmins
-			_, _ = GetTenantDB(int(adminID))
-		}
-
 		tokenString, err := issueSessionToken(db, int(adminID), req.Name, roleToInsert, 365*24*time.Hour)
 		if err != nil {
 			log.Printf("Failed to create session: %v", err)
@@ -337,12 +330,13 @@ func SetupSyncRoutes(db *sql.DB) {
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":   "success",
-			"email":    req.Email,
-			"name":     req.Name,
-			"role":     roleToInsert,
-			"admin_id": int(adminID),
-			"token":    tokenString,
+			"status":     "success",
+			"email":      req.Email,
+			"name":       req.Name,
+			"role":       roleToInsert,
+			"admin_id":   int(adminID),
+			"account_id": superadminID,
+			"token":      tokenString,
 		})
 	})
 
@@ -374,18 +368,35 @@ func SetupSyncRoutes(db *sql.DB) {
 		var username string
 		var role string
 		var mustChangePassword int
-		err := db.QueryRow(`
-			SELECT id, password, username, COALESCE(NULLIF(role, ''), 'dorm'), COALESCE(must_change_password, 0)
-			FROM admins
-			WHERE LOWER(username) = ? OR LOWER(backup_email) = ? OR LOWER(email) = ?
-			ORDER BY CASE
-				WHEN LOWER(username) = ? THEN 0
-				WHEN LOWER(backup_email) = ? THEN 1
-				WHEN role = 'superadmin' THEN 2
-				ELSE 3
-			END, id ASC
-			LIMIT 1
-		`, loginIdentifier, loginIdentifier, loginIdentifier, loginIdentifier, loginIdentifier).Scan(&adminID, &dbPassword, &username, &role, &mustChangePassword)
+		var loginQuery string
+		if strings.Contains(loginIdentifier, "@") {
+			loginQuery = `
+				SELECT id, password, username, COALESCE(NULLIF(role, ''), 'dorm'), COALESCE(must_change_password, 0)
+				FROM admins
+				WHERE LOWER(TRIM(backup_email)) = ? OR LOWER(TRIM(email)) = ? OR LOWER(TRIM(username)) = ?
+				ORDER BY CASE
+					WHEN LOWER(TRIM(backup_email)) = ? THEN 0
+					WHEN LOWER(TRIM(email)) = ? AND role = 'superadmin' THEN 1
+					WHEN LOWER(TRIM(username)) = ? THEN 2
+					ELSE 3
+				END, id ASC
+				LIMIT 1
+			`
+		} else {
+			loginQuery = `
+				SELECT id, password, username, COALESCE(NULLIF(role, ''), 'dorm'), COALESCE(must_change_password, 0)
+				FROM admins
+				WHERE LOWER(TRIM(username)) = ? OR LOWER(TRIM(backup_email)) = ? OR LOWER(TRIM(email)) = ?
+				ORDER BY CASE
+					WHEN LOWER(TRIM(username)) = ? THEN 0
+					WHEN LOWER(TRIM(backup_email)) = ? THEN 1
+					WHEN role = 'superadmin' THEN 2
+					ELSE 3
+				END, id ASC
+				LIMIT 1
+			`
+		}
+		err := db.QueryRow(loginQuery, loginIdentifier, loginIdentifier, loginIdentifier, loginIdentifier, loginIdentifier, loginIdentifier).Scan(&adminID, &dbPassword, &username, &role, &mustChangePassword)
 
 		if err != nil {
 			http.Error(w, "Invalid email or password", http.StatusUnauthorized)

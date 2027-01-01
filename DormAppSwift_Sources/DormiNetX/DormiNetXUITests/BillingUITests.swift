@@ -8,33 +8,39 @@ final class BillingUITests: XCTestCase {
 
     func testPartialPaymentFlow() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-UITesting", "-UITestAuthenticated"]
         app.launch()
 
-        // Go to Bills Tab
-        let billsTab = app.buttons["Tab_bills"]
-        guard billsTab.waitForExistence(timeout: 5) else { return }
-        billsTab.tap()
+        openSidebarTab("bills", in: app)
 
-        // Verify Bills list exists
         let firstBill = app.buttons.matching(identifier: "BillRow").firstMatch
-        if firstBill.waitForExistence(timeout: 3) {
-            firstBill.tap()
-            
-            // In partial payment sheet
-            let partialPayButton = app.buttons["PartialPaymentButton"]
-            if partialPayButton.waitForExistence(timeout: 2) {
-                partialPayButton.tap()
-                
-                let amountField = app.textFields["PaymentAmountField"]
-                amountField.tap()
-                amountField.typeText("1000")
-                
-                let saveButton = app.buttons["ConfirmPaymentButton"]
-                saveButton.tap()
-                
-                // Expect success alert or UI change
-                XCTAssertTrue(app.staticTexts["บันทึกสำเร็จ"].waitForExistence(timeout: 3))
+        XCTAssertTrue(firstBill.waitForExistence(timeout: 6))
+        waitUntilHittable(firstBill, timeout: 4)
+        firstBill.tap()
+
+        let partialPayButton = app.buttons["PartialPaymentButton"]
+        ensureHittable(partialPayButton, in: app)
+        partialPayButton.tap()
+
+        let amountField = app.textFields["PaymentAmountField"]
+        tapAndType(amountField, text: "1000", in: app)
+
+        let confirmButton = app.buttons["ConfirmPaymentButton"]
+        XCTAssertTrue(confirmButton.waitForExistence(timeout: 5))
+        waitUntilHittable(confirmButton, timeout: 4)
+        confirmButton.tap()
+
+        let successMessage = app.staticTexts["PaymentSuccessAlert"]
+        let successAlert = app.alerts["บันทึกสำเร็จ"]
+        XCTAssertTrue(successMessage.waitForExistence(timeout: 6) || successAlert.waitForExistence(timeout: 2))
+
+        if successAlert.exists {
+            let okButton = successAlert.buttons.firstMatch
+            if okButton.exists {
+                okButton.tap()
             }
         }
+
+        XCTAssertTrue(app.staticTexts["บางส่วน"].waitForExistence(timeout: 5))
     }
 }

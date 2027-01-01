@@ -32,7 +32,7 @@ func requestClientIP(r *http.Request) string {
 		host = r.RemoteAddr
 	}
 	remote := net.ParseIP(strings.TrimSpace(host))
-	if remote != nil && (remote.IsLoopback() || (remote.IsPrivate() && strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE_PROXY")), "true"))) {
+	if remote != nil && (remote.IsLoopback() || remote.IsPrivate()) && strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_CLOUDFLARE_PROXY")), "true") {
 		if forwarded := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); forwarded != nil {
 			return forwarded.String()
 		}

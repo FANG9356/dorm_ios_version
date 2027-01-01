@@ -11,10 +11,12 @@ struct BillsTabView: View {
     @State private var editingPayment: Payment?
     @State private var deletingPayment: Payment?
     @State private var ledgerErrorMessage: String?
+    @State private var showPaymentSuccessAlert = false
     @State private var searchText = ""
 
     private var payments: [Payment] { allPayments.filter { !$0.isDeletedLocally } }
     private var rooms: [Room] { allRooms.filter { !$0.isDeletedLocally } }
+    private var activeRoomTypes: [RoomType] { roomTypes.filter { !$0.isDeletedLocally } }
     private var visiblePayments: [Payment] { payments.filter(matchesSearch) }
     private var billSections: [(title: String, subtitle: String, icon: String, payments: [Payment])] {
         [
@@ -86,7 +88,7 @@ struct BillsTabView: View {
         .padding(.top, 106)
         .padding(.horizontal, 20)
         .sheet(item: $editingPayment) { payment in
-            PaymentEditor(payment: payment, users: users, rooms: rooms, roomTypes: roomTypes, defaultMonth: payment.month) { draft in
+            PaymentEditor(payment: payment, users: users, rooms: rooms, roomTypes: activeRoomTypes, defaultMonth: payment.month) { draft in
                 do {
                     apply(draft, to: payment)
                     _ = try PaymentLedger.recordUnrecordedBalance(for: payment, in: modelContext, source: "bill-editor")
@@ -96,6 +98,7 @@ struct BillsTabView: View {
                     modelContext.rollback()
                     throw error
                 }
+                showPaymentSuccessAlert = true
                 Task { await SyncManager.shared.pushCurrentLocalState(modelContext: modelContext) }
             }
             .iphoneSheetStyle()
@@ -120,6 +123,12 @@ struct BillsTabView: View {
             Button("ตกลง", role: .cancel) { ledgerErrorMessage = nil }
         } message: {
             Text(ledgerErrorMessage ?? "")
+        }
+        .alert("บันทึกสำเร็จ", isPresented: $showPaymentSuccessAlert) {
+            Button("ตกลง", role: .cancel) { }
+        } message: {
+            Text("บันทึกข้อมูลการชำระเงินเรียบร้อยแล้ว")
+                .accessibilityIdentifier("PaymentSuccessAlert")
         }
     }
 
@@ -352,6 +361,7 @@ private struct BillRow: View {
                             .background(Color.blue.opacity(0.1), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("BillRow")
 
                     Button(role: .destructive, action: onDelete) {
                         Label("ลบ", systemImage: "trash")

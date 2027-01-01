@@ -1,11 +1,13 @@
 package handlers
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,6 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
 )
 
 const lineMediaURLLifetime = 24 * time.Hour
@@ -51,6 +56,83 @@ func mediaFileName(storedPath string) string {
 	return cleaned
 }
 
+func qrSigningSecret() []byte {
+	if len(jwtSecretKey) > 0 {
+		return jwtSecretKey
+	}
+	if secret := strings.TrimSpace(os.Getenv("JWT_SECRET")); len(secret) >= 32 {
+		return []byte(secret)
+	}
+	if os.Getenv("GO_ENV") == "test" || strings.HasSuffix(os.Args[0], ".test") {
+		return []byte("dorminet-test-only-qr-signing-key-32b")
+	}
+	return getJWTSecret()
+}
+
+func signLineQR(payload string, expires int64) string {
+	mac := hmac.New(sha256.New, qrSigningSecret())
+	_, _ = fmt.Fprintf(mac, "dorminet-line-qr-v1\n%s\n%d", payload, expires)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// SignedLineQRURL creates a short-lived HMAC-signed URL served locally via /line-qr
+// instead of sending PromptPay QR payloads to third-party QR generators.
+func SignedLineQRURL(payload string) string {
+	payload = strings.TrimSpace(payload)
+	if payload == "" {
+		return ""
+	}
+	baseURL := strings.TrimSpace(GetBaseURLFromWebhook())
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL"))
+	}
+	if baseURL == "" {
+		baseURL = "https://dorminet.studio"
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	expires := time.Now().Add(lineMediaURLLifetime).Unix()
+	signature := signLineQR(payload, expires)
+	return fmt.Sprintf("%s/line-qr?data=%s&expires=%d&sig=%s", baseURL, url.QueryEscape(payload), expires, signature)
+}
+
+// HandleSignedLineQR generates and serves PromptPay QR PNGs locally when the
+// request carries a valid non-expired HMAC signature.
+func HandleSignedLineQR() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		payload := r.URL.Query().Get("data")
+		expires, err := strconv.ParseInt(r.URL.Query().Get("expires"), 10, 64)
+		providedSignature, decodeErr := hex.DecodeString(r.URL.Query().Get("sig"))
+		expectedSignature, expectedDecodeErr := hex.DecodeString(signLineQR(payload, expires))
+		if strings.TrimSpace(payload) == "" || len(payload) > 1024 || err != nil || decodeErr != nil || expectedDecodeErr != nil ||
+			time.Now().Unix() > expires || !hmac.Equal(providedSignature, expectedSignature) {
+			http.Error(w, "QR not found", http.StatusNotFound)
+			return
+		}
+		writer := qrcode.NewQRCodeWriter()
+		matrix, err := writer.Encode(payload, gozxing.BarcodeFormat_QR_CODE, 360, 360, nil)
+		if err != nil {
+			http.Error(w, "QR generation failed", http.StatusInternalServerError)
+			return
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, matrix); err != nil {
+			http.Error(w, "QR encoding failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(buf.Bytes())
+		}
+	}
+}
+
 // HandleSignedLineMedia serves a private upload only while its HMAC URL is
 // valid. This is intentionally outside /api because LINE cannot send the app's
 // administrator JWT when it fetches an image for a chat message.
@@ -69,7 +151,7 @@ func HandleSignedLineMedia() http.HandlerFunc {
 			http.Error(w, "Media not found", http.StatusNotFound)
 			return
 		}
-		servePrivateUpload(w, r, fileName, "public, max-age=300")
+		servePrivateUpload(w, r, fileName, "public, max-age=300", false)
 	}
 }
 
@@ -79,15 +161,19 @@ func HandleLegacyPublicUploadsDisabled(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "Media not found", http.StatusNotFound)
 }
 
-// HandleTenantMedia serves payment and maintenance images only when the
-// authenticated account's tenant database references the requested file.
+// HandleTenantMedia serves payment, maintenance, and same-tenant admin profile
+// images only when the authenticated account references the requested file.
 func HandleTenantMedia(master *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		fileName := mediaFileName(strings.TrimPrefix(r.URL.Path, "/api/media/"))
+		rawPath := strings.TrimPrefix(r.URL.Path, "/api/media/")
+		rawPath = strings.TrimPrefix(strings.ReplaceAll(rawPath, "\\", "/"), "/")
+		rawPath = strings.TrimPrefix(rawPath, "uploads/")
+		rawPath = strings.TrimPrefix(rawPath, "profiles/")
+		fileName := mediaFileName(rawPath)
 		if fileName == "" {
 			http.Error(w, "Invalid media path", http.StatusBadRequest)
 			return
@@ -97,7 +183,8 @@ func HandleTenantMedia(master *sql.DB) http.HandlerFunc {
 			http.Error(w, "Tenant unavailable", http.StatusForbidden)
 			return
 		}
-		if _, accountID, _, accErr := resolveSyncAccount(master, r); accErr == nil && accountID > 0 {
+		_, accountID, _, accErr := resolveSyncAccount(master, r)
+		if accErr == nil && accountID > 0 {
 			ownedByOther, ownerErr := mediaOwnedByOtherTenant(master, fileName, accountID)
 			if ownerErr != nil {
 				http.Error(w, "Media lookup failed", http.StatusInternalServerError)
@@ -113,16 +200,50 @@ func HandleTenantMedia(master *sql.DB) http.HandlerFunc {
 			http.Error(w, "Media lookup failed", http.StatusInternalServerError)
 			return
 		}
-		if !allowed {
+		allowedByAdmin := false
+		if !allowed && accErr == nil && accountID > 0 {
+			allowedByAdmin, err = tenantAdminReferencesMedia(master, accountID, fileName)
+			if err != nil {
+				http.Error(w, "Media lookup failed", http.StatusInternalServerError)
+				return
+			}
+		}
+		if !allowed && !allowedByAdmin {
 			http.Error(w, "Media not found", http.StatusNotFound)
 			return
 		}
-		servePrivateUpload(w, r, fileName, "private, max-age=300")
+		servePrivateUpload(w, r, fileName, "private, max-age=300", allowedByAdmin)
 	}
 }
 
-func servePrivateUpload(w http.ResponseWriter, r *http.Request, fileName, cacheControl string) {
+func tenantAdminReferencesMedia(master *sql.DB, accountID int, fileName string) (bool, error) {
+	if master == nil || accountID <= 0 || fileName == "" {
+		return false, nil
+	}
+	withUploadPrefix := "/uploads/" + fileName
+	withLegacyProfilePrefix := "/uploads/profiles/" + fileName
+	var allowed bool
+	err := master.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM admins a
+		WHERE (
+			a.id = ?
+			OR (
+				COALESCE(TRIM(a.email), '') != ''
+				AND LOWER(TRIM(a.email)) = (
+					SELECT LOWER(TRIM(email)) FROM admins WHERE id = ? AND COALESCE(TRIM(email), '') != ''
+				)
+			)
+		)
+		AND a.profile_image IN (?, ?, ?)
+	)`, accountID, accountID, fileName, withUploadPrefix, withLegacyProfilePrefix).Scan(&allowed)
+	return allowed, err
+}
+
+func servePrivateUpload(w http.ResponseWriter, r *http.Request, fileName, cacheControl string, allowLegacyProfileDir bool) {
 	file, err := os.Open(filepath.Join("uploads", fileName))
+	if err != nil && allowLegacyProfileDir && os.IsNotExist(err) {
+		file, err = os.Open(filepath.Join("uploads", "profiles", fileName))
+	}
 	if err != nil {
 		http.Error(w, "Media not found", http.StatusNotFound)
 		return

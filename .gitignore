@@ -8,6 +8,7 @@
 
 # Backend runtime data
 backend-dorm/.env
+backend-dorm/backend.log
 backend-dorm/*.db
 backend-dorm/*.db-shm
 backend-dorm/*.db-wal
@@ -18,6 +19,12 @@ backend-dorm/backups/
 backend-dorm/backups_zip/
 backend-dorm/*.log
 backend-dorm/panic_log.txt
+
+# Python cache / artifacts
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
 
 # Build artifacts and local binaries
 backend-dorm/main

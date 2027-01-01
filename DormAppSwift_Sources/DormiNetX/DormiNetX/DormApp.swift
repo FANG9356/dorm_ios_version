@@ -21,11 +21,16 @@ enum AccountScopedStore {
 
     private static let fileManager = FileManager.default
     private static var containerCache: [Int: ModelContainer] = [:]
-    private static var guestContainer: ModelContainer?
 
     static func makeContainer(accountID: Int) throws -> ModelContainer {
         guard accountID > 0 else {
             throw AccountStoreError.invalidAccountID
+        }
+
+        if UITestHarness.isUITesting {
+            let container = try makeGuestContainer()
+            UITestHarness.seedIfNeeded(in: container.mainContext)
+            return container
         }
 
         if let cached = containerCache[accountID] {
@@ -54,23 +59,18 @@ enum AccountScopedStore {
     }
 
     /// A temporary in-memory container is used while the user is logged out.
-    /// It prevents the previous account's persistent context from remaining
-    /// attached to the login screen.
+    /// Every call creates an isolated instance so logged-out state or tests never
+    /// leak across sessions.
     static func makeGuestContainer() throws -> ModelContainer {
-        if let guest = guestContainer {
-            return guest
-        }
         let configuration = ModelConfiguration(
             schema: schema,
             isStoredInMemoryOnly: true
         )
 
-        let container = try ModelContainer(
+        return try ModelContainer(
             for: schema,
             configurations: [configuration]
         )
-        guestContainer = container
-        return container
     }
 
     static func invalidateContainer(for accountID: Int) {
@@ -79,7 +79,6 @@ enum AccountScopedStore {
 
     static func invalidateAll() {
         containerCache.removeAll()
-        guestContainer = nil
     }
 
     private static func accountsDirectory() throws -> URL {
@@ -126,12 +125,17 @@ struct AccountScopedRootView: View {
     @State private var storeInitError: Error? = nil
 
     init() {
+        UITestHarness.configureIfNeeded()
+
         var initialContainer: ModelContainer?
         var initialStoreKey: String = "guest"
         var initError: Error? = nil
 
-        if UserDefaults.standard.bool(forKey: "isLoggedIn"),
-           let accountID = Self.resolveAccountID() {
+        if UITestHarness.isRunningUnitTests {
+            initialStoreKey = "unit-test"
+            initialContainer = try? AccountScopedStore.makeGuestContainer()
+        } else if UserDefaults.standard.bool(forKey: "isLoggedIn"),
+                  let accountID = Self.resolveAccountID() {
             do {
                 initialContainer = try AccountScopedStore.makeContainer(accountID: accountID)
                 initialStoreKey = "account-\(accountID)"
@@ -166,6 +170,9 @@ struct AccountScopedRootView: View {
     }
 
     private var storeKey: String {
+        if UITestHarness.isRunningUnitTests {
+            return "unit-test"
+        }
         guard isLoggedIn, let accountID = Self.resolveAccountID() else {
             return "guest"
         }
@@ -173,56 +180,63 @@ struct AccountScopedRootView: View {
     }
 
     var body: some View {
-        Group {
-            if let error = storeInitError {
-                SwiftDataRecoveryView(error: error, accountID: Self.resolveAccountID() ?? 0) {
-                    storeInitError = nil
+        if UITestHarness.isRunningUnitTests {
+            EmptyView()
+        } else {
+            Group {
+                if let error = storeInitError {
+                    SwiftDataRecoveryView(error: error, accountID: Self.resolveAccountID() ?? 0) {
+                        storeInitError = nil
+                        reloadContainerIfNeeded()
+                    } onLogout: {
+                        storeInitError = nil
+                        resetToGuestStore()
+                    }
+                } else if storeKey != loadedStoreKey {
+                    AccountStoreLoadingView()
+                        .onAppear {
+                            reloadContainerIfNeeded()
+                        }
+                } else {
+                    SplashView()
+                        .id(loadedStoreKey)
+                }
+            }
+                .modelContainer(modelContainer)
+                .task(id: storeKey) {
                     reloadContainerIfNeeded()
-                } onLogout: {
-                    storeInitError = nil
-                    resetToGuestStore()
                 }
-            } else if storeKey != loadedStoreKey {
-                AccountStoreLoadingView()
-                    .onAppear {
-                        reloadContainerIfNeeded()
+                .task {
+                    guard !UITestHarness.isUITesting else { return }
+                    if UserDefaults.standard.bool(forKey: "isLoggedIn") {
+                        if let serverAccountID = await APIService.shared.resolveServerAccountID(),
+                           serverAccountID > 0,
+                           UserDefaults.standard.integer(forKey: "adminID") != serverAccountID {
+                            UserDefaults.standard.set(serverAccountID, forKey: "adminID")
+                            reloadContainerIfNeeded()
+                        }
                     }
-            } else {
-                SplashView()
-                    .id(loadedStoreKey)
-            }
+                }
+                .onChange(of: storeKey) { _, _ in
+                    reloadContainerIfNeeded()
+                }
+                .alert("ข้อมูลความปลอดภัย", isPresented: Binding(
+                    get: { credentials.errorMessage != nil },
+                    set: { if !$0 { credentials.errorMessage = nil } }
+                )) {
+                    Button("ตกลง", role: .cancel) { credentials.errorMessage = nil }
+                } message: { Text(credentials.errorMessage ?? "") }
         }
-            .modelContainer(modelContainer)
-            .task(id: storeKey) {
-                reloadContainerIfNeeded()
-            }
-            .task {
-                if UserDefaults.standard.bool(forKey: "isLoggedIn") {
-                    if let serverAccountID = await APIService.shared.resolveServerAccountID(),
-                       serverAccountID > 0,
-                       UserDefaults.standard.integer(forKey: "adminID") != serverAccountID {
-                        UserDefaults.standard.set(serverAccountID, forKey: "adminID")
-                        reloadContainerIfNeeded()
-                    }
-                }
-            }
-            .onChange(of: storeKey) { _, _ in
-                reloadContainerIfNeeded()
-            }
-            .alert("ข้อมูลความปลอดภัย", isPresented: Binding(
-                get: { credentials.errorMessage != nil },
-                set: { if !$0 { credentials.errorMessage = nil } }
-            )) {
-                Button("ตกลง", role: .cancel) { credentials.errorMessage = nil }
-            } message: { Text(credentials.errorMessage ?? "") }
     }
 
     private func reloadContainerIfNeeded() {
+        guard !UITestHarness.isRunningUnitTests else { return }
         guard storeKey != loadedStoreKey else {
             return
         }
 
         guard isLoggedIn, let accountID = Self.resolveAccountID() else {
+            AccountScopedStore.invalidateAll()
             do {
                 modelContainer = try AccountScopedStore.makeGuestContainer()
                 loadedStoreKey = "guest"
@@ -268,10 +282,6 @@ struct AccountScopedRootView: View {
         }
         if let accountID = APIService.shared.localSessionAccountID(token: token), accountID > 0 {
             return accountID
-        }
-        let storedID = UserDefaults.standard.integer(forKey: "adminID")
-        if storedID > 0 {
-            return storedID
         }
         return nil
     }
@@ -433,6 +443,7 @@ struct DormApp: App {
     @AppStorage("appLanguageCode") private var appLanguageCode = "system"
 
     init() {
+        UITestHarness.configureIfNeeded()
         UIScrollView.appearance().keyboardDismissMode = .interactive
     }
 

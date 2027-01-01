@@ -327,8 +327,8 @@ class DashboardViewModel: ObservableObject {
             // Process Users & Payments
             let dateFormatter = DateFormatter()
             dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-            dateFormatter.calendar = Calendar(identifier: .gregorian)
-            dateFormatter.timeZone = TimeZone(identifier: "Asia/Bangkok")
+            dateFormatter.calendar = AppDate.gregorianCalendar
+            dateFormatter.timeZone = AppDate.timeZone
             dateFormatter.dateFormat = "yyyy-MM"
             let currentMonthString = dateFormatter.string(from: Date())
             
@@ -377,7 +377,7 @@ class DashboardViewModel: ObservableObject {
             
             // Financial Trends
             var payStats: [String: (Double, Double)] = [:]
-            let cal = Calendar.current
+            let cal = AppDate.gregorianCalendar
             let now = Date()
             
             for i in (0...5).reversed() {

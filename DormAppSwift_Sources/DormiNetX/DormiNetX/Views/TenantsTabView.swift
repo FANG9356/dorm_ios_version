@@ -56,6 +56,7 @@ struct TenantsTabView: View {
                                     .font(.custom("SukhumvitSet-Medium", size: 15))
                                 TextField("ค้นหาห้อง, ชื่อ, เบอร์โทร...", text: $viewModel.searchText)
                                     .font(.custom("SukhumvitSet-Text", size: 14))
+                                    .accessibilityIdentifier("SearchTenantField")
                                 if !viewModel.searchText.isEmpty {
                                     Button {
                                         viewModel.searchText = ""
@@ -538,6 +539,7 @@ struct PremiumTenantCard: View {
             .scaleEffect(isPressed ? 0.97 : 1)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("TenantCard_\(user.room_number ?? "")")
         .contextMenu {
             Button { onEdit() } label: {
                 Label("แก้ไขข้อมูล", systemImage: "pencil")
@@ -713,7 +715,7 @@ struct TenantDetailSheet: View {
                     Spacer().frame(height: 30)
                 }
             }
-            .background(Color("AppBackground").ignoresSafeArea())
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("รายละเอียดลูกบ้าน")
             .navigationBarTitleDisplayMode(.inline)
@@ -869,6 +871,7 @@ struct TenantFormSheet: View {
                         TextField("ชื่อ", text: $firstName)
                             .multilineTextAlignment(.trailing)
                             .limitedText($firstName, maxLength: 60, trimNewlines: true)
+                            .accessibilityIdentifier("FirstNameField")
                     }
                     LabeledContent("นามสกุล") {
                         TextField("นามสกุล", text: $lastName)
@@ -911,6 +914,7 @@ struct TenantFormSheet: View {
                         }
                         .pickerStyle(.menu)
                         .tint(.primary)
+                        .accessibilityIdentifier("RoomNumberField")
                         .onChange(of: roomNumber) { _, _ in
                             applyExistingRoomTypeIfNeeded()
                             applySuggestedDepositIfNeeded()
@@ -1051,6 +1055,7 @@ struct TenantFormSheet: View {
                         }
                     }
                     .disabled(isSubmitting)
+                    .accessibilityIdentifier("SaveTenantButton")
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -1438,7 +1443,6 @@ struct TenantFormSheet: View {
                 user = existing
             } else {
                 user = DormUser(firstName: firstName, lastName: lastName)
-                user.serverId = stableLocalUserID(for: user)
                 modelContext.insert(user)
             }
 
@@ -1581,8 +1585,10 @@ struct TenantFormSheet: View {
         payment.slipPathArray = user.bookingSlips
         payment.paymentPlan = user.paymentMethod
         payment.installmentPhase = user.installmentMonths
-        payment.paymentStatus = user.paymentMethod == "installment" ? "partial" : "paid"
-        payment.paidAmount = user.paymentMethod == "installment" ? user.installmentAmount : amountDue
+        let resolvedStatus = firstInstallmentStatus(for: user, amount: amountDue)
+        payment.paymentStatus = resolvedStatus
+        payment.paidAmount = resolvedStatus == "paid" ? amountDue : 0
+        payment.paymentDate = resolvedStatus == "paid" ? AppDate.dateKey(from: Date()) : ""
         payment.dueDate = dueDateKey(for: moveInDate)
         payment.lastUpdated = Date()
         payment.isDirty = true
@@ -1693,10 +1699,10 @@ struct TenantFormSheet: View {
     }
 
     private func installmentDueDate(from date: Date, phase: Int) -> Date {
-        var components = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: date)
+        var components = AppDate.gregorianCalendar.dateComponents([.year, .month], from: date)
         components.month = (components.month ?? 1) + max(1, phase)
         components.day = 0
-        return Calendar(identifier: .gregorian).date(from: components) ?? date
+        return AppDate.gregorianCalendar.date(from: components) ?? date
     }
 
     private func dateKey(for date: Date) -> String {

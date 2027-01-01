@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,13 +15,34 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func SetupUserRoutes(db *sql.DB) {
+func SetupUserRoutes(masterDB *sql.DB) {
 	http.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
-		db := getTenantDB(r, db)
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
 			return
 		}
+		switch r.Method {
+		case http.MethodGet:
+			if !IsOperationalRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		case http.MethodPost, http.MethodPut, http.MethodDelete:
+			if !IsServicesRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		db, err := RequestTenantDB(r, masterDB)
+		if err != nil {
+			http.Error(w, "Tenant unavailable", http.StatusForbidden)
+			return
+		}
+		accountID := resolveRequestAccountID(masterDB, r)
+
 		if r.Method == "GET" {
 			rows, err := db.Query("SELECT user_id, COALESCE(prefix, 'นาย'), COALESCE(first_name, ''), COALESCE(last_name, ''), COALESCE(room_number, ''), COALESCE(status, 'กำลังพักอาศัย'), COALESCE(national_id, ''), COALESCE(phone, '-'), COALESCE(address, ''), COALESCE(move_in_date, ''), COALESCE(contract_end_date, ''), COALESCE(deposit, 0), COALESCE(booking_status, ''), COALESCE(payment_method, ''), COALESCE(indefinite_contract, 0), COALESCE(booking_slips, ''), COALESCE(additional_appliances, ''), COALESCE(additional_appliance_fee, 0), COALESCE(additional_details, '') FROM users")
 			if err != nil {
@@ -50,6 +70,7 @@ func SetupUserRoutes(db *sql.DB) {
 
 				users = append(users, u)
 			}
+			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(users)
 		}
 		if r.Method == "POST" || r.Method == "PUT" {
@@ -83,6 +104,7 @@ func SetupUserRoutes(db *sql.DB) {
 					}
 					filename := fmt.Sprintf("slip_%d_%d_%s", time.Now().Unix(), i, filepath.Base(fileHeader.Filename))
 					if err := utils.SaveUploadedFile(file, filepath.Join("./uploads", filename)); err == nil {
+						RecordMediaOwner(masterDB, filename, accountID)
 						uploadedSlips = append(uploadedSlips, filename)
 					}
 					file.Close()
@@ -214,7 +236,7 @@ func SetupUserRoutes(db *sql.DB) {
 					var depositSlipPath string
 					tx.QueryRow("SELECT COALESCE(slip_path, '') FROM deposit_refunds WHERE user_id = ?", id).Scan(&depositSlipPath)
 					if depositSlipPath != "" {
-						os.Remove(filepath.Join("./uploads", filepath.Base(depositSlipPath)))
+						safeRemoveTenantUpload(masterDB, depositSlipPath, accountID)
 					}
 					if _, err = tx.Exec("DELETE FROM deposit_refunds WHERE user_id = ?", id); err != nil {
 						rows.Close()
@@ -256,7 +278,7 @@ func SetupUserRoutes(db *sql.DB) {
 				for rows.Next() {
 					var p string
 					if err := rows.Scan(&p); err == nil && p != "" {
-						os.Remove(filepath.Join("./uploads", filepath.Base(p)))
+						safeRemoveTenantUpload(masterDB, p, accountID)
 					}
 				}
 				rows.Close()
@@ -268,7 +290,7 @@ func SetupUserRoutes(db *sql.DB) {
 			var depositSlipPath string
 			tx.QueryRow("SELECT COALESCE(slip_path, '') FROM deposit_refunds WHERE user_id = ?", userID).Scan(&depositSlipPath)
 			if depositSlipPath != "" {
-				os.Remove(filepath.Join("./uploads", filepath.Base(depositSlipPath)))
+				safeRemoveTenantUpload(masterDB, depositSlipPath, accountID)
 			}
 			if _, err = tx.Exec("DELETE FROM deposit_refunds WHERE user_id = ?", userID); err != nil {
 				http.Error(w, "Delete failed", http.StatusInternalServerError)
@@ -280,7 +302,7 @@ func SetupUserRoutes(db *sql.DB) {
 				var bSlips []string
 				json.Unmarshal([]byte(bookingSlips), &bSlips)
 				for _, s := range bSlips {
-					os.Remove(filepath.Join("./uploads", filepath.Base(s)))
+					safeRemoveTenantUpload(masterDB, s, accountID)
 				}
 			}
 			if _, err = tx.Exec("DELETE FROM users WHERE user_id = ?", userID); err != nil {
@@ -300,7 +322,6 @@ func SetupUserRoutes(db *sql.DB) {
 	})
 
 	http.HandleFunc("/api/move-out", func(w http.ResponseWriter, r *http.Request) {
-		masterDB := db
 		tenantDB, tenantErr := RequestTenantDB(r, masterDB)
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
@@ -386,7 +407,6 @@ func SetupUserRoutes(db *sql.DB) {
 	})
 
 	http.HandleFunc("/api/users/unmask-id", func(w http.ResponseWriter, r *http.Request) {
-		masterDB := db
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
 			return

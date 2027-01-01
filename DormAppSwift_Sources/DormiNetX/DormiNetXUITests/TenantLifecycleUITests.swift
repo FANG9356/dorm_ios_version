@@ -6,44 +6,48 @@ final class TenantLifecycleUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testAddTenantAndMoveRoom() throws {
+    func testAddTenantAndSearch() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-UITesting", "-UITestAuthenticated"]
         app.launch()
 
-        // Assuming user is logged in (mocked or persistent state)
-        let tabBar = app.tabBars["MainTabBar"]
-        guard tabBar.waitForExistence(timeout: 5) else { return }
+        openSidebarTab("tenants", in: app)
 
-        // Go to Tenants Tab
-        let tenantsTab = app.buttons["Tab_tenants"]
-        tenantsTab.tap()
+        XCTAssertTrue(app.buttons["TenantCard_101"].waitForExistence(timeout: 6))
 
-        // Add Tenant
-        let addTenantButton = app.buttons["AddTenantButton"]
-        XCTAssertTrue(addTenantButton.waitForExistence(timeout: 3))
-        addTenantButton.tap()
+        let addButton = app.buttons["FloatingAddButton"]
+        XCTAssertTrue(addButton.waitForExistence(timeout: 5))
+        waitUntilHittable(addButton, timeout: 4)
+        addButton.tap()
 
-        // Fill form
         let firstNameField = app.textFields["FirstNameField"]
-        XCTAssertTrue(firstNameField.waitForExistence(timeout: 2))
-        firstNameField.tap()
-        firstNameField.typeText("สมชาย")
+        tapAndType(firstNameField, text: "สมชาย", in: app)
 
-        let roomField = app.textFields["RoomNumberField"]
-        roomField.tap()
-        roomField.typeText("101")
+        let lastNameField = app.textFields["นามสกุล"]
+        tapAndType(lastNameField, text: "รักดี", in: app)
 
-        // Save
+        let roomPicker = app.buttons["RoomNumberField"]
+        if roomPicker.waitForExistence(timeout: 4) {
+            ensureHittable(roomPicker, in: app)
+            roomPicker.tap()
+            let room102Option = app.buttons.matching(
+                NSPredicate(format: "label CONTAINS %@", "102")
+            ).firstMatch
+            XCTAssertTrue(room102Option.waitForExistence(timeout: 4))
+            room102Option.tap()
+        } else {
+            let roomTextField = app.textFields["RoomNumberField"]
+            tapAndType(roomTextField, text: "102", in: app)
+        }
+
         let saveButton = app.buttons["SaveTenantButton"]
+        ensureHittable(saveButton, in: app)
         saveButton.tap()
 
-        // Verify it appears in list
         let searchField = app.textFields["SearchTenantField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 3))
-        searchField.tap()
-        searchField.typeText("101")
+        tapAndType(searchField, text: "102", in: app)
 
-        let tenantCard = app.buttons["TenantCard_101"]
-        XCTAssertTrue(tenantCard.waitForExistence(timeout: 3))
+        let tenantCard = app.buttons["TenantCard_102"]
+        XCTAssertTrue(tenantCard.waitForExistence(timeout: 6))
     }
 }

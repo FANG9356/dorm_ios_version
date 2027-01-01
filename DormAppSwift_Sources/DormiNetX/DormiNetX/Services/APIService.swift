@@ -1,6 +1,12 @@
 import Foundation
 import CryptoKit
 
+enum LoginResult: Equatable {
+    case success(name: String?)
+    case requirePasswordChange(username: String, role: String, email: String)
+    case failure(message: String?)
+}
+
 class APIService {
     static let shared = APIService()
     // No actor-bound cleanup; avoid the Swift 6.2 isolated-deinit runtime crash (swiftlang/swift#85663).
@@ -8,6 +14,24 @@ class APIService {
     
     // โดเมนที่เจาะอุโมงค์ Cloudflare ไว้ ทะลุเข้าเซิร์ฟเวอร์เราโดยตรง
     var baseURL = "https://dorminet.studio/api"
+
+    private let session: URLSession
+
+    var urlSession: URLSession { session }
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.default
+            configuration.timeoutIntervalForRequest = 15
+            configuration.timeoutIntervalForResource = 60
+            if UITestHarness.isUITesting {
+                configuration.protocolClasses = [UITestMockURLProtocol.self]
+            }
+            self.session = URLSession(configuration: configuration)
+        }
+    }
     
     // เก็บอีเมลล์ที่ใช้งานอยู่ปัจจุบัน
     var currentEmail: String?
@@ -32,7 +56,7 @@ class APIService {
     }
 
     func restoreSession(token: String, email: String? = nil, fallbackRole: String? = nil, fallbackAccountID: Int? = nil) throws {
-        guard let verifiedAccountID = localSessionAccountID(token: token) else {
+        guard let verifiedAccountID = localSessionAccountID(token: token, fallbackAccountID: fallbackAccountID) else {
             throw CredentialError.expiredSession
         }
         try CredentialStore.shared.setToken(token)
@@ -46,10 +70,7 @@ class APIService {
             userRole = "admin"
         }
 
-        let resolvedAccountID = (fallbackAccountID ?? 0) > 0 && jwtIntClaim("account_id", from: token) == nil
-            ? fallbackAccountID!
-            : verifiedAccountID
-        UserDefaults.standard.set(resolvedAccountID, forKey: "adminID")
+        UserDefaults.standard.set(verifiedAccountID, forKey: "adminID")
     }
 
     var currentSessionAdminID: Int? {
@@ -68,7 +89,7 @@ class APIService {
     }
 
     // This is an expiry/scope check for local session restoration, not signature verification.
-    func localSessionAccountID(token: String, now: Date = Date()) -> Int? {
+    func localSessionAccountID(token: String, now: Date = Date(), fallbackAccountID: Int? = nil) -> Int? {
         guard let payload = jwtPayload(from: token), let expiry = payload["exp"] as? Double,
               expiry.isFinite, expiry > now.timeIntervalSince1970 else { return nil }
         if let account = jwtIntClaim("account_id", from: token), account > 0 {
@@ -77,6 +98,9 @@ class APIService {
         let role = jwtStringClaim("role", from: token) ?? ""
         let isStaff = (role == "admin" || role == "services" || role == "dorm")
         if isStaff {
+            if let fallbackAccountID, fallbackAccountID > 0 {
+                return fallbackAccountID
+            }
             let persisted = UserDefaults.standard.integer(forKey: "adminID")
             if persisted > 0 && persisted != jwtIntClaim("admin_id", from: token) {
                 return persisted
@@ -123,29 +147,49 @@ class APIService {
     }
     
     func login(email: String, password: String) async throws -> (Bool, String?) {
-        guard let url = URL(string: "\(baseURL)/auth/login") else { return (false, nil) }
+        switch try await loginWithResult(email: email, password: password) {
+        case .success(let name):
+            return (true, name)
+        case .requirePasswordChange, .failure:
+            return (false, nil)
+        }
+    }
+
+    func loginWithResult(email: String, password: String) async throws -> LoginResult {
+        guard let url = URL(string: "\(baseURL)/auth/login") else {
+            return .failure(message: "Invalid URL")
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body = ["email": email, "password": password]
-        request.httpBody = try JSONEncoder().encode(body)
-        
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            return (false, nil)
+        request.httpBody = try JSONEncoder().encode(["email": email, "password": password])
+
+        let (data, httpResponse) = try await performDataRequest(request)
+        guard httpResponse.statusCode == 200 else {
+            return .failure(message: Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode))
         }
-        
-        if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-           (json["status"] as? String == "success" || json["token"] != nil) {
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .failure(message: Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode))
+        }
+
+        let requiresPasswordChange = (json["require_password_change"] as? Bool == true)
+            || (json["status"] as? String == "require_password_change")
+        if requiresPasswordChange {
+            let username = (json["name"] as? String) ?? (json["username"] as? String) ?? email
+            let role = (json["role"] as? String) ?? "admin"
+            let resolvedEmail = (json["email"] as? String) ?? email
+            return .requirePasswordChange(username: username, role: role, email: resolvedEmail)
+        }
+
+        if json["status"] as? String == "success" || json["token"] != nil {
             self.currentEmail = email
-            
-            // Extract role first so localSessionAccountID knows whether user is superadmin
             if let role = json["role"] as? String {
                 self.userRole = role
             } else {
-                self.userRole = "admin" // Default fallback
+                self.userRole = "admin"
             }
-            
+
             var resolvedAccountID: Int? = nil
             if let accountId = json["account_id"] as? Int, accountId > 0 {
                 resolvedAccountID = accountId
@@ -158,18 +202,68 @@ class APIService {
 
             if let token = json["token"] as? String {
                 try CredentialStore.shared.setToken(token)
-                if let id = self.localSessionAccountID(token: token) {
+                if let id = self.localSessionAccountID(token: token, fallbackAccountID: resolvedAccountID) {
                     UserDefaults.standard.set(id, forKey: "adminID")
                 }
             }
             let name = json["name"] as? String ?? json["username"] as? String
-            return (true, name)
+            return .success(name: name)
         }
-        
-        return (false, nil)
+
+        return .failure(message: Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode))
     }
-    
-    func register(name: String, email: String, password: String, role: String? = nil) async throws -> (Bool, String?, String?) {
+
+    func changePassword(username: String, oldPassword: String, newUsername: String?, newPassword: String) async throws -> String {
+        guard let url = URL(string: "\(baseURL)/change-password") else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: String] = [
+            "username": username,
+            "old_password": oldPassword,
+            "new_password": newPassword
+        ]
+        if let newUsername = newUsername?.trimmingCharacters(in: .whitespacesAndNewlines), !newUsername.isEmpty {
+            body["new_username"] = newUsername
+        }
+        request.httpBody = try JSONEncoder().encode(body)
+
+        let (data, httpResponse) = try await performDataRequest(request)
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+            throw NSError(domain: "DormiNet.Auth", code: httpResponse.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let message = json["message"] as? String, !message.isEmpty {
+            return message
+        }
+        return "เปลี่ยนรหัสผ่านสำเร็จ"
+    }
+
+    func requestSignupOTP(name: String, email: String, password: String) async throws -> (success: Bool, refCode: String?, errorMessage: String?) {
+        guard let url = URL(string: "\(baseURL)/auth/register/request-otp") else {
+            return (false, nil, "Invalid URL")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode([
+            "name": name,
+            "email": email,
+            "password": password
+        ])
+
+        let (data, httpResponse) = try await performDataRequest(request)
+        if (200..<300).contains(httpResponse.statusCode),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           (json["status"] as? String == "verification_required" || json["ref_code"] != nil) {
+            return (true, json["ref_code"] as? String, nil)
+        }
+        return (false, nil, Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode))
+    }
+
+    func register(name: String, email: String, password: String, role: String? = nil, otp: String? = nil) async throws -> (Bool, String?, String?) {
         guard let url = URL(string: "\(baseURL)/auth/register") else { return (false, nil, "Invalid URL") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -178,15 +272,18 @@ class APIService {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         var body = ["name": name, "email": email, "password": password]
-        if let role = role {
+        if let role = role, !role.isEmpty {
             body["role"] = role
         }
+        if let otp = otp?.trimmingCharacters(in: .whitespacesAndNewlines), !otp.isEmpty {
+            body["otp"] = otp
+        }
         request.httpBody = try JSONEncoder().encode(body)
-        
-        let (data, response) = try await URLSession.shared.data(for: request)
-        
+
+        let (data, httpResponse) = try await performDataRequest(request)
+
         var errorMessage: String? = nil
-        
+
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if let status = json["status"] as? String, status == "success" {
                 self.currentEmail = email
@@ -204,35 +301,33 @@ class APIService {
                 }
                 if let token = json["token"] as? String {
                     try CredentialStore.shared.setToken(token)
-                    if let id = self.localSessionAccountID(token: token) {
+                    if let id = self.localSessionAccountID(token: token, fallbackAccountID: resolvedAccountID) {
                         UserDefaults.standard.set(id, forKey: "adminID")
                     }
                 }
                 let returnedName = json["name"] as? String
                 return (true, returnedName, nil)
-            } else if let msg = json["message"] as? String {
+            } else if let msg = json["message"] as? String, !msg.isEmpty {
                 errorMessage = msg
+            } else if let err = json["error"] as? String, !err.isEmpty {
+                errorMessage = err
             }
-        } else if let plainTextMsg = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !plainTextMsg.isEmpty {
-            errorMessage = plainTextMsg
+        } else {
+            let extracted = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+            if !extracted.isEmpty {
+                errorMessage = extracted
+            }
         }
-        
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-            return (false, nil, errorMessage ?? "Registration failed")
+
+        if httpResponse.statusCode != 200 {
+            return (false, nil, errorMessage ?? Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode))
         }
-        
+
         return (false, nil, errorMessage ?? "Registration failed")
     }
-    
+
     func fetchRooms() async throws -> Data {
-        // ตัวอย่างการดึงข้อมูลห้องจาก Go Backend
-        guard let url = URL(string: "\(baseURL)/rooms") else { throw URLError(.badURL) }
-        var request = URLRequest(url: url)
-        if let token = authToken {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        let (data, _) = try await URLSession.shared.data(for: request)
-        return data
+        return try await performGetRequest(path: "/rooms")
     }
     
     // เพิ่มฟังก์ชัน push/pull ข้อมูลอื่นๆ ได้ที่นี่
@@ -245,14 +340,10 @@ class APIService {
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         
         if httpResponse.statusCode != 200 {
-            let errorMsg = String(data: data, encoding: .utf8) ?? "Unknown Error"
+            let errorMsg = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
             throw NSError(domain: "", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: "Server Error: \(errorMsg)"])
         }
         
@@ -280,13 +371,9 @@ class APIService {
             "password": temporaryPassword,
             "role": role
         ])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         guard (200..<300).contains(httpResponse.statusCode) else {
-            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let message = body?["error"] as? String ?? "สร้างผู้ดูแลไม่สำเร็จ"
+            let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
             throw NSError(domain: "DormiNet.Admin", code: httpResponse.statusCode,
                           userInfo: [NSLocalizedDescriptionKey: message])
         }
@@ -327,9 +414,8 @@ class APIService {
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode),
+        let (data, httpResponse) = try await performDataRequest(request)
+        guard (200..<300).contains(httpResponse.statusCode),
               data.count <= 15 * 1_024 * 1_024 else {
             throw URLError(.badServerResponse)
         }
@@ -357,8 +443,8 @@ class APIService {
             request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
         }
         
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+        let (_, httpResponse) = try await performDataRequest(request)
+        guard (200..<300).contains(httpResponse.statusCode) else {
             throw URLError(.badServerResponse)
         }
     }
@@ -391,10 +477,7 @@ class APIService {
             "client_updated_at": ISO8601DateFormatter().string(from: Date())
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         if httpResponse.statusCode == 409 { throw SyncError.conflict }
         if httpResponse.statusCode == 428 { throw SyncError.updateRequired }
         if httpResponse.statusCode != 200 {
@@ -413,22 +496,19 @@ class APIService {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONEncoder().encode(["payment_id": paymentID.uuidString])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if (200..<300).contains(httpResponse.statusCode) {
             return body?["message"] as? String ?? "ส่งบิลไปยัง LINE แล้ว"
         }
-        let message = body?["error"] as? String ?? "ส่งบิลไปยัง LINE ไม่สำเร็จ"
+        let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
         throw NSError(domain: "DormiNet.LINE", code: httpResponse.statusCode,
                       userInfo: [NSLocalizedDescriptionKey: message])
     }
     
     // MARK: - Financial Ledger
     
-    func voidPayment(serverId: Int, reason: String) async throws -> String {
+    func voidPayment(serverId: Int?, externalId: UUID? = nil, reason: String) async throws -> String {
         guard let url = URL(string: "\(baseURL)/payments/void") else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -436,21 +516,29 @@ class APIService {
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let payload: [String: Any] = ["payment_id": serverId, "reason": reason]
+        var payload: [String: Any] = ["reason": reason]
+        if let serverId, serverId > 0 {
+            payload["payment_id"] = serverId
+        }
+        if let externalId {
+            payload["external_id"] = externalId.uuidString
+        }
+        guard payload["payment_id"] != nil || payload["external_id"] != nil else {
+            throw NSError(domain: "DormiNet.Finance", code: 400,
+                          userInfo: [NSLocalizedDescriptionKey: String(localized: "ไม่พบรหัสบิลสำหรับทำรายการ")])
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if (200..<300).contains(httpResponse.statusCode) {
             return body?["message"] as? String ?? "Void successful"
         }
-        throw NSError(domain: "DormiNet.Finance", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: body?["error"] as? String ?? "Failed to void payment"])
+        let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+        throw NSError(domain: "DormiNet.Finance", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
     }
     
-    func refundPayment(serverId: Int, reason: String) async throws -> String {
+    func refundPayment(serverId: Int?, externalId: UUID? = nil, reason: String) async throws -> String {
         guard let url = URL(string: "\(baseURL)/payments/refund") else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -458,21 +546,29 @@ class APIService {
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let payload: [String: Any] = ["payment_id": serverId, "reason": reason]
+        var payload: [String: Any] = ["reason": reason]
+        if let serverId, serverId > 0 {
+            payload["payment_id"] = serverId
+        }
+        if let externalId {
+            payload["external_id"] = externalId.uuidString
+        }
+        guard payload["payment_id"] != nil || payload["external_id"] != nil else {
+            throw NSError(domain: "DormiNet.Finance", code: 400,
+                          userInfo: [NSLocalizedDescriptionKey: String(localized: "ไม่พบรหัสบิลสำหรับทำรายการ")])
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if (200..<300).contains(httpResponse.statusCode) {
             return body?["message"] as? String ?? "Refund successful"
         }
-        throw NSError(domain: "DormiNet.Finance", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: body?["error"] as? String ?? "Failed to refund payment"])
+        let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+        throw NSError(domain: "DormiNet.Finance", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
     }
     
-    func adjustPayment(serverId: Int, newAmount: Double, reason: String) async throws -> String {
+    func adjustPayment(serverId: Int?, externalId: UUID? = nil, newAmount: Double, reason: String) async throws -> String {
         guard let url = URL(string: "\(baseURL)/payments/adjust") else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -480,18 +576,26 @@ class APIService {
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let payload: [String: Any] = ["payment_id": serverId, "new_amount": newAmount, "reason": reason]
+        var payload: [String: Any] = ["new_amount": newAmount, "reason": reason]
+        if let serverId, serverId > 0 {
+            payload["payment_id"] = serverId
+        }
+        if let externalId {
+            payload["external_id"] = externalId.uuidString
+        }
+        guard payload["payment_id"] != nil || payload["external_id"] != nil else {
+            throw NSError(domain: "DormiNet.Finance", code: 400,
+                          userInfo: [NSLocalizedDescriptionKey: String(localized: "ไม่พบรหัสบิลสำหรับทำรายการ")])
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if (200..<300).contains(httpResponse.statusCode) {
             return body?["message"] as? String ?? "Adjust successful"
         }
-        throw NSError(domain: "DormiNet.Finance", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: body?["error"] as? String ?? "Failed to adjust payment"])
+        let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+        throw NSError(domain: "DormiNet.Finance", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
     // MARK: - Backup & Restore APIs
@@ -526,7 +630,7 @@ class APIService {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer \(tokenToRevoke)", forHTTPHeaderField: "Authorization")
-        _ = try? await URLSession.shared.data(for: request)
+        _ = try? await session.data(for: request)
     }
 
     func downloadServerBackup(name: String) async throws -> URL {
@@ -564,10 +668,10 @@ class APIService {
         body.appendString("\r\n--\(boundary)--\r\n")
         request.httpBody = body
 
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
-            let message = String(data: data, encoding: .utf8) ?? "Restore failed"
-            throw NSError(domain: "", code: 0, userInfo: [NSLocalizedDescriptionKey: message])
+        let (data, httpResponse) = try await performDataRequest(request)
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+            throw NSError(domain: "", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
         }
     }
 
@@ -575,17 +679,44 @@ class APIService {
         _ = try await performEmptyResponseRequest(path: "/system/reset", method: "POST")
     }
     
+    private func performDataRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        handleUnauthorizedIfNeeded(statusCode: httpResponse.statusCode, url: request.url)
+        return (data, httpResponse)
+    }
+
+    private func handleUnauthorizedIfNeeded(statusCode: Int, url: URL?) {
+        guard statusCode == 401 else { return }
+        let path = url?.path.lowercased() ?? ""
+        let excludedSuffixes = [
+            "/auth/login", "/login", "/login/qr",
+            "/auth/register", "/auth/register/request-otp",
+            "/register", "/register/request-otp",
+            "/forgot-password", "/reset-password", "/change-password"
+        ]
+        if excludedSuffixes.contains(where: { path.hasSuffix($0) }) {
+            return
+        }
+        guard authToken != nil || UserDefaults.standard.bool(forKey: "isLoggedIn") else {
+            return
+        }
+        authToken = nil
+        currentEmail = nil
+        userRole = nil
+        UserDefaults.standard.removeObject(forKey: "adminID")
+        UserDefaults.standard.set(false, forKey: "isLoggedIn")
+    }
+
     private func performGetRequest(path: String) async throws -> Data {
         guard let url = URL(string: "\(baseURL)\(path)") else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLError(.badServerResponse)
-        }
+        let (data, httpResponse) = try await performDataRequest(request)
         
         if httpResponse.statusCode != 200 {
             let errorMsg = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
@@ -602,11 +733,10 @@ class APIService {
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let message = Self.extractErrorMessage(from: data, statusCode: statusCode)
-            throw NSError(domain: "", code: statusCode, userInfo: [NSLocalizedDescriptionKey: message])
+        let (data, httpResponse) = try await performDataRequest(request)
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            let message = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+            throw NSError(domain: "", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
         }
         return data
     }
@@ -632,8 +762,8 @@ class APIService {
         if let token = authToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (_, response) = try await URLSession.shared.data(for: request)
-        if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 {
+        let (_, httpResponse) = try await performDataRequest(request)
+        if httpResponse.statusCode == 200 {
             return true
         }
         return false
@@ -668,19 +798,13 @@ class APIService {
         }
         
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, httpResponse) = try await performDataRequest(request)
         
-        if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 {
+        if httpResponse.statusCode == 200 {
             return true
         } else {
-            var errorMsg = "Unknown Error"
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let errMsg = json["error"] as? String {
-                errorMsg = errMsg
-            } else if let str = String(data: data, encoding: .utf8), !str.isEmpty {
-                errorMsg = str
-            }
-            throw NSError(domain: "", code: 0, userInfo: [NSLocalizedDescriptionKey: errorMsg])
+            let errorMsg = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
+            throw NSError(domain: "", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: errorMsg])
         }
     }
     

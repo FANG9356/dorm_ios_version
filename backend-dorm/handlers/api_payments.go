@@ -26,10 +26,92 @@ func isNegative(s string) bool {
 	return v < 0
 }
 
+func resolveRequestAccountID(master *sql.DB, r *http.Request) int {
+	if _, accountID, _, err := resolveSyncAccount(master, r); err == nil && accountID > 0 {
+		return accountID
+	}
+	if id, ok := r.Context().Value("admin_id").(int); ok && id > 0 {
+		return id
+	}
+	return 0
+}
+
+func safeRemoveTenantUpload(masterDB *sql.DB, storedPath string, accountID int) {
+	fileName := mediaFileName(storedPath)
+	if fileName == "" || accountID <= 0 {
+		return
+	}
+	ownedByOther, err := mediaOwnedByOtherTenant(masterDB, fileName, accountID)
+	if err != nil || ownedByOther {
+		return
+	}
+	_ = os.Remove(filepath.Join("./uploads", fileName))
+}
+
+func resolvePaymentForLedger(tx *sql.Tx, paymentID int, externalID string) (int, string, float64, float64, error) {
+	var resolvedID int
+	var currentStatus string
+	var currentAmount, paidAmount float64
+	if paymentID > 0 {
+		err := tx.QueryRow("SELECT payment_id, COALESCE(payment_status, 'pending'), COALESCE(amount, 0), COALESCE(paid_amount, 0) FROM payments WHERE payment_id = ?", paymentID).
+			Scan(&resolvedID, &currentStatus, &currentAmount, &paidAmount)
+		return resolvedID, currentStatus, currentAmount, paidAmount, err
+	}
+	ext := strings.TrimSpace(externalID)
+	if ext == "" {
+		return 0, "", 0, 0, sql.ErrNoRows
+	}
+	err := tx.QueryRow("SELECT payment_id, COALESCE(payment_status, 'pending'), COALESCE(amount, 0), COALESCE(paid_amount, 0) FROM payments WHERE LOWER(external_id) = LOWER(?)", ext).
+		Scan(&resolvedID, &currentStatus, &currentAmount, &paidAmount)
+	return resolvedID, currentStatus, currentAmount, paidAmount, err
+}
+
+func lookupPaymentLineUserID(db *sql.DB, paymentID interface{}) (string, string, float64, string, string, error) {
+	var roomNumber, monthStr, slipPathStr, lineUserID string
+	var amount float64
+	err := db.QueryRow(`
+		SELECT COALESCE(p.room_number, ''), COALESCE(p.month, ''), COALESCE(p.amount, 0), COALESCE(p.slip_path, ''),
+			COALESCE(
+				NULLIF((SELECT u1.line_user_id FROM users u1
+					WHERE u1.user_id = p.user_id
+					  AND COALESCE(NULLIF(u1.status, ''), 'กำลังพักอาศัย') IN ('กำลังพักอาศัย', 'จอง')
+					  AND COALESCE(u1.line_user_id, '') != ''
+					LIMIT 1), ''),
+				CASE WHEN NOT EXISTS (SELECT 1 FROM users u0 WHERE u0.user_id = p.user_id)
+					THEN COALESCE((SELECT u2.line_user_id FROM users u2
+						WHERE u2.room_number = p.room_number
+						  AND u2.status IN ('กำลังพักอาศัย', 'จอง')
+						  AND COALESCE(u2.line_user_id, '') != ''
+						ORDER BY CASE u2.status WHEN 'กำลังพักอาศัย' THEN 0 ELSE 1 END
+						LIMIT 1), '')
+					ELSE ''
+				END,
+				''
+			)
+		FROM payments p
+		WHERE p.payment_id = ?`, paymentID).Scan(&roomNumber, &monthStr, &amount, &slipPathStr, &lineUserID)
+	return roomNumber, monthStr, amount, slipPathStr, lineUserID, err
+}
+
 func SetupPaymentRoutes(masterDB *sql.DB) {
 	http.HandleFunc("/api/payments", func(w http.ResponseWriter, r *http.Request) {
 		utils.EnableCORS(w)
 		if r.Method == "OPTIONS" {
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			if !IsOperationalRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if !IsServicesRole(r) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		db, err := RequestTenantDB(r, masterDB)
@@ -37,14 +119,16 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			http.Error(w, "Tenant unavailable", http.StatusForbidden)
 			return
 		}
+		accountID := resolveRequestAccountID(masterDB, r)
+
 		if r.Method == "POST" {
-			if isNegative(r.FormValue("amount")) || isNegative(r.FormValue("rent_fee")) || isNegative(r.FormValue("water_fee")) || isNegative(r.FormValue("electric_fee")) || isNegative(r.FormValue("common_fee")) || isNegative(r.FormValue("late_fee")) || isNegative(r.FormValue("appliance_fee")) || isNegative(r.FormValue("paid_amount")) {
-				http.Error(w, "จำนวนเงินห้ามติดลบ", http.StatusBadRequest)
-				return
-			}
 			err := r.ParseMultipartForm(10 << 20) // จำกัด 10MB
 			if err != nil && err != http.ErrNotMultipart {
 				http.Error(w, "ไฟล์ขนาดใหญ่เกินไป หรือข้อมูลไม่ถูกต้อง", http.StatusBadRequest)
+				return
+			}
+			if isNegative(r.FormValue("amount")) || isNegative(r.FormValue("rent_fee")) || isNegative(r.FormValue("water_fee")) || isNegative(r.FormValue("electric_fee")) || isNegative(r.FormValue("common_fee")) || isNegative(r.FormValue("late_fee")) || isNegative(r.FormValue("appliance_fee")) || isNegative(r.FormValue("paid_amount")) {
+				http.Error(w, "จำนวนเงินห้ามติดลบ", http.StatusBadRequest)
 				return
 			}
 			userID := r.FormValue("user_id")
@@ -56,15 +140,30 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			installmentPhase := r.FormValue("installment_phase")
 
 			var existingID int
-			var existingSlipArrayStr string
+			var existingSlipArrayStr, existingStatus string
+			var existingAmount, existingPaidAmount float64
 			var queryErr error
 			if installmentPhase != "" && installmentPhase != "0" {
-				queryErr = db.QueryRow("SELECT payment_id, COALESCE(slip_path_array,'[]') FROM payments WHERE user_id = ? AND month = ? AND installment_phase = ?", userID, month, installmentPhase).Scan(&existingID, &existingSlipArrayStr)
+				queryErr = db.QueryRow("SELECT payment_id, COALESCE(slip_path_array,'[]'), COALESCE(payment_status,'pending'), COALESCE(amount,0), COALESCE(paid_amount,0) FROM payments WHERE user_id = ? AND month = ? AND installment_phase = ?", userID, month, installmentPhase).
+					Scan(&existingID, &existingSlipArrayStr, &existingStatus, &existingAmount, &existingPaidAmount)
 			} else {
-				queryErr = db.QueryRow("SELECT payment_id, COALESCE(slip_path_array,'[]') FROM payments WHERE user_id = ? AND month = ? AND (installment_phase IS NULL OR installment_phase = 0 OR installment_phase = '')", userID, month).Scan(&existingID, &existingSlipArrayStr)
+				queryErr = db.QueryRow("SELECT payment_id, COALESCE(slip_path_array,'[]'), COALESCE(payment_status,'pending'), COALESCE(amount,0), COALESCE(paid_amount,0) FROM payments WHERE user_id = ? AND month = ? AND (installment_phase IS NULL OR installment_phase = 0 OR installment_phase = '')", userID, month).
+					Scan(&existingID, &existingSlipArrayStr, &existingStatus, &existingAmount, &existingPaidAmount)
 			}
 
 			if queryErr == nil {
+				if existingStatus == "paid" || existingStatus == "voided" || existingStatus == "refunded" {
+					http.Error(w, "Cannot modify paid, voided, or refunded bill; use /api/payments/void, /refund, or /adjust", http.StatusBadRequest)
+					return
+				}
+				amountVal := strings.TrimSpace(r.FormValue("amount"))
+				if existingStatus == "partial" && amountVal != "" && amountVal != "0" {
+					if parsedAmt, amtErr := strconv.ParseFloat(amountVal, 64); amtErr == nil && parsedAmt < existingPaidAmount {
+						http.Error(w, "Cannot lower amount below paid_amount on partial bill", http.StatusBadRequest)
+						return
+					}
+				}
+
 				// Record exists! Let's append the slips to it and update.
 				var savedFiles []string
 				if existingSlipArrayStr != "" && existingSlipArrayStr != "[]" {
@@ -84,6 +183,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 					}
 				}
 
+				uploadedCount := 0
 				for i, fileHeader := range files {
 					if !utils.IsAllowedUploadExt(filepath.Base(fileHeader.Filename)) {
 						continue
@@ -94,7 +194,9 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 					}
 					fn := fmt.Sprintf("%d_%d_%s_%s", time.Now().UnixNano(), i, safeUserID, filepath.Base(fileHeader.Filename))
 					if err := utils.SaveUploadedFile(file, filepath.Join("./uploads", fn)); err == nil {
+						RecordMediaOwner(masterDB, fn, accountID)
 						savedFiles = append(savedFiles, fn)
+						uploadedCount++
 						if firstFileName == "" {
 							firstFileName = fn
 						}
@@ -104,17 +206,52 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 
 				slipPathArrayBytes, _ := json.Marshal(savedFiles)
 				slipPathArrayStr := string(slipPathArrayBytes)
+				if len(savedFiles) == 0 {
+					slipPathArrayStr = "[]"
+				}
 
-				amountVal := r.FormValue("amount")
+				reqStatus := strings.TrimSpace(r.FormValue("payment_status"))
+				paidAmtStr := strings.TrimSpace(r.FormValue("paid_amount"))
+				parsedPaidAmt, paidAmtErr := strconv.ParseFloat(paidAmtStr, 64)
+				hasValidPaidAmount := paidAmtStr != "" && paidAmtErr == nil && parsedPaidAmt > 0
+
+				newStatus := existingStatus
+				if newStatus == "" {
+					newStatus = "pending"
+				}
+				if reqStatus == "paid" && (uploadedCount > 0 || hasValidPaidAmount) {
+					newStatus = "paid"
+				} else if uploadedCount > 0 && existingStatus != "paid" {
+					if reqStatus == "partial" {
+						newStatus = "partial"
+					} else {
+						newStatus = "checking"
+					}
+				}
+
+				newPaidAmount := existingPaidAmount
+				if hasValidPaidAmount {
+					newPaidAmount = parsedPaidAmt
+				} else if newStatus == "paid" && existingPaidAmount <= 0 {
+					newPaidAmount = existingAmount
+				}
+
+				nowUTC := canonicalUTCTimestamp()
 				if amountVal == "" || amountVal == "0" {
-					_, err = db.Exec("UPDATE payments SET slip_path=?, slip_path_array=?, payment_status='paid' WHERE payment_id=?", firstFileName, slipPathArrayStr, existingID)
+					_, err = db.Exec("UPDATE payments SET slip_path=?, slip_path_array=?, payment_status=?, paid_amount=?, last_updated=? WHERE payment_id=?", firstFileName, slipPathArrayStr, newStatus, newPaidAmount, nowUTC, existingID)
 				} else {
-					_, err = db.Exec("UPDATE payments SET amount=?, slip_path=?, slip_path_array=?, payment_status='paid' WHERE payment_id=?", amountVal, firstFileName, slipPathArrayStr, existingID)
+					if parsedAmt, amtErr := strconv.ParseFloat(amountVal, 64); amtErr == nil && newStatus == "paid" && !hasValidPaidAmount && existingPaidAmount <= 0 {
+						newPaidAmount = parsedAmt
+					}
+					_, err = db.Exec("UPDATE payments SET amount=?, slip_path=?, slip_path_array=?, payment_status=?, paid_amount=?, last_updated=? WHERE payment_id=?", amountVal, firstFileName, slipPathArrayStr, newStatus, newPaidAmount, nowUTC, existingID)
 				}
 
 				if err != nil {
 					http.Error(w, "เกิดข้อผิดพลาดในการอัปเดตข้อมูล", http.StatusInternalServerError)
 					return
+				}
+				if accountID > 0 {
+					publishLineChanges(masterDB, db, accountID)
 				}
 				w.WriteHeader(http.StatusOK)
 				return
@@ -142,6 +279,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				}
 				fn := fmt.Sprintf("%d_%d_%s_%s", time.Now().UnixNano(), i, safeUserID, filepath.Base(fileHeader.Filename))
 				if err := utils.SaveUploadedFile(file, filepath.Join("./uploads", fn)); err == nil {
+					RecordMediaOwner(masterDB, fn, accountID)
 					savedFiles = append(savedFiles, fn)
 					if firstFileName == "" {
 						firstFileName = fn
@@ -156,11 +294,24 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				slipPathArrayStr = "[]"
 			}
 
+			paymentStatus := strings.TrimSpace(r.FormValue("payment_status"))
+			if paymentStatus == "" {
+				paymentStatus = "pending"
+			}
+			paidAmtStr := strings.TrimSpace(r.FormValue("paid_amount"))
+			parsedPaidAmt, paidAmtErr := strconv.ParseFloat(paidAmtStr, 64)
+			hasValidPaidAmount := paidAmtStr != "" && paidAmtErr == nil && parsedPaidAmt > 0
+			if paymentStatus == "paid" && len(savedFiles) == 0 && !hasValidPaidAmount {
+				http.Error(w, "Paid bill requires slip upload or valid paid_amount", http.StatusBadRequest)
+				return
+			}
+			nowUTC := canonicalUTCTimestamp()
+
 			// บันทึกข้อมูลและสลิปทั้งหมด
 			_, err = db.Exec(`INSERT INTO payments 
-				(user_id, room_number, rent_fee, water_fee, electric_fee, common_fee, late_fee, appliance_fee, amount, month, payment_date, method, slip_path, water_meter_prev, water_meter_curr, electric_meter_prev, electric_meter_curr, payment_plan, installment_phase, due_date, payment_status, slip_path_array, paid_amount) 
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				userID, r.FormValue("room_number"), r.FormValue("rent_fee"), r.FormValue("water_fee"), r.FormValue("electric_fee"), r.FormValue("common_fee"), r.FormValue("late_fee"), r.FormValue("appliance_fee"), r.FormValue("amount"), month, r.FormValue("date"), r.FormValue("method"), firstFileName, r.FormValue("water_meter_prev"), r.FormValue("water_meter_curr"), r.FormValue("electric_meter_prev"), r.FormValue("electric_meter_curr"), r.FormValue("payment_plan"), r.FormValue("installment_phase"), r.FormValue("due_date"), r.FormValue("payment_status"), slipPathArrayStr, r.FormValue("paid_amount"))
+				(user_id, room_number, rent_fee, water_fee, electric_fee, common_fee, late_fee, appliance_fee, amount, month, payment_date, method, slip_path, water_meter_prev, water_meter_curr, electric_meter_prev, electric_meter_curr, payment_plan, installment_phase, due_date, payment_status, slip_path_array, paid_amount, last_updated) 
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				userID, r.FormValue("room_number"), r.FormValue("rent_fee"), r.FormValue("water_fee"), r.FormValue("electric_fee"), r.FormValue("common_fee"), r.FormValue("late_fee"), r.FormValue("appliance_fee"), r.FormValue("amount"), month, r.FormValue("date"), r.FormValue("method"), firstFileName, r.FormValue("water_meter_prev"), r.FormValue("water_meter_curr"), r.FormValue("electric_meter_prev"), r.FormValue("electric_meter_curr"), r.FormValue("payment_plan"), r.FormValue("installment_phase"), r.FormValue("due_date"), paymentStatus, slipPathArrayStr, r.FormValue("paid_amount"), nowUTC)
 
 			if err != nil {
 				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -171,6 +322,9 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				return
 			}
 
+			if accountID > 0 {
+				publishLineChanges(masterDB, db, accountID)
+			}
 			w.WriteHeader(http.StatusCreated)
 			return
 		}
@@ -198,16 +352,17 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				}
 				payments = append(payments, p)
 			}
+			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(payments)
 		}
 		if r.Method == "PUT" {
-			if isNegative(r.FormValue("amount")) || isNegative(r.FormValue("rent_fee")) || isNegative(r.FormValue("water_fee")) || isNegative(r.FormValue("electric_fee")) || isNegative(r.FormValue("common_fee")) || isNegative(r.FormValue("late_fee")) || isNegative(r.FormValue("appliance_fee")) || isNegative(r.FormValue("paid_amount")) {
-				http.Error(w, "จำนวนเงินห้ามติดลบ", http.StatusBadRequest)
-				return
-			}
 			err := r.ParseMultipartForm(10 << 20)
 			if err != nil && err != http.ErrNotMultipart {
 				http.Error(w, "ไฟล์ขนาดใหญ่เกินไป หรือข้อมูลไม่ถูกต้อง", http.StatusBadRequest)
+				return
+			}
+			if isNegative(r.FormValue("amount")) || isNegative(r.FormValue("rent_fee")) || isNegative(r.FormValue("water_fee")) || isNegative(r.FormValue("electric_fee")) || isNegative(r.FormValue("common_fee")) || isNegative(r.FormValue("late_fee")) || isNegative(r.FormValue("appliance_fee")) || isNegative(r.FormValue("paid_amount")) {
+				http.Error(w, "จำนวนเงินห้ามติดลบ", http.StatusBadRequest)
 				return
 			}
 			paymentID := r.FormValue("payment_id")
@@ -222,12 +377,26 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				return
 			}
 
-			// Get existing slips
-			var existingSlipArrayStr string
-			err = db.QueryRow("SELECT COALESCE(slip_path_array,'[]') FROM payments WHERE payment_id = ?", paymentID).Scan(&existingSlipArrayStr)
+			// Get existing slips & status
+			var existingSlipArrayStr, existingStatus string
+			var existingPaidAmount float64
+			err = db.QueryRow("SELECT COALESCE(slip_path_array,'[]'), COALESCE(payment_status,'pending'), COALESCE(paid_amount, 0) FROM payments WHERE payment_id = ?", paymentID).
+				Scan(&existingSlipArrayStr, &existingStatus, &existingPaidAmount)
 			if err != nil {
 				http.Error(w, "models.Payment not found", http.StatusNotFound)
 				return
+			}
+			if existingStatus == "paid" || existingStatus == "voided" || existingStatus == "refunded" {
+				http.Error(w, "Cannot modify paid, voided, or refunded bill; use /api/payments/void, /refund, or /adjust", http.StatusBadRequest)
+				return
+			}
+			if existingStatus == "partial" {
+				if amtStr := strings.TrimSpace(r.FormValue("amount")); amtStr != "" {
+					if parsedAmt, amtErr := strconv.ParseFloat(amtStr, 64); amtErr == nil && parsedAmt < existingPaidAmount {
+						http.Error(w, "Cannot lower amount below paid_amount on partial bill", http.StatusBadRequest)
+						return
+					}
+				}
 			}
 
 			var savedFiles []string
@@ -258,6 +427,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				}
 				fn := fmt.Sprintf("%d_%d_%s_%s", time.Now().UnixNano(), i, safeUserID, filepath.Base(fileHeader.Filename))
 				if err := utils.SaveUploadedFile(file, filepath.Join("./uploads", fn)); err == nil {
+					RecordMediaOwner(masterDB, fn, accountID)
 					savedFiles = append(savedFiles, fn)
 					if firstFileName == "" {
 						firstFileName = fn
@@ -272,21 +442,24 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				slipPathArrayStr = "[]"
 			}
 
+			nowUTC := canonicalUTCTimestamp()
 			// Update data
 			_, err = db.Exec(`UPDATE payments SET
-				rent_fee=?, water_fee=?, electric_fee=?, common_fee=?, late_fee=?, appliance_fee=?, amount=?, payment_date=?, method=?, slip_path=?, water_meter_prev=?, water_meter_curr=?, electric_meter_prev=?, electric_meter_curr=?, slip_path_array=?, payment_status=?, paid_amount=?
+				rent_fee=?, water_fee=?, electric_fee=?, common_fee=?, late_fee=?, appliance_fee=?, amount=?, payment_date=?, method=?, slip_path=?, water_meter_prev=?, water_meter_curr=?, electric_meter_prev=?, electric_meter_curr=?, slip_path_array=?, payment_status=?, paid_amount=?, last_updated=?
 				WHERE payment_id=?`,
-				r.FormValue("rent_fee"), r.FormValue("water_fee"), r.FormValue("electric_fee"), r.FormValue("common_fee"), r.FormValue("late_fee"), r.FormValue("appliance_fee"), r.FormValue("amount"), r.FormValue("date"), r.FormValue("method"), firstFileName, r.FormValue("water_meter_prev"), r.FormValue("water_meter_curr"), r.FormValue("electric_meter_prev"), r.FormValue("electric_meter_curr"), slipPathArrayStr, r.FormValue("payment_status"), r.FormValue("paid_amount"), paymentID)
+				r.FormValue("rent_fee"), r.FormValue("water_fee"), r.FormValue("electric_fee"), r.FormValue("common_fee"), r.FormValue("late_fee"), r.FormValue("appliance_fee"), r.FormValue("amount"), r.FormValue("date"), r.FormValue("method"), firstFileName, r.FormValue("water_meter_prev"), r.FormValue("water_meter_curr"), r.FormValue("electric_meter_prev"), r.FormValue("electric_meter_curr"), slipPathArrayStr, r.FormValue("payment_status"), r.FormValue("paid_amount"), nowUTC, paymentID)
 
 			if err != nil {
 				http.Error(w, "Database error: ", http.StatusInternalServerError)
 				return
 			}
 
+			if accountID > 0 {
+				publishLineChanges(masterDB, db, accountID)
+			}
+
 			if r.FormValue("payment_status") == "paid" {
-				var roomNumber, monthStr, lineUserID, slipPathStr string
-				var amount float64
-				errScan := db.QueryRow("SELECT COALESCE(p.room_number, ''), COALESCE(p.month, ''), COALESCE(p.amount, 0), COALESCE(p.slip_path, ''), COALESCE(u.line_user_id, '') FROM payments p LEFT JOIN users u ON p.room_number = u.room_number WHERE p.payment_id = ?", paymentID).Scan(&roomNumber, &monthStr, &amount, &slipPathStr, &lineUserID)
+				roomNumber, _, amount, slipPathStr, lineUserID, errScan := lookupPaymentLineUserID(db, paymentID)
 				if errScan == nil && lineUserID != "" {
 					dateStr := time.Now().Format("02/01/2006 15:04")
 					imageURL := ""
@@ -313,10 +486,14 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 
 			// ถ้ามี filename คือลบไฟล์รูปภาพสลิปอย่างเดียว
 			if filename != "" {
-				var slipPathArrayStr string
-				err := db.QueryRow("SELECT COALESCE(slip_path_array,'[]') FROM payments WHERE payment_id = ?", paymentID).Scan(&slipPathArrayStr)
+				var slipPathArrayStr, currentStatus string
+				err := db.QueryRow("SELECT COALESCE(slip_path_array,'[]'), COALESCE(payment_status,'pending') FROM payments WHERE payment_id = ?", paymentID).Scan(&slipPathArrayStr, &currentStatus)
 				if err != nil {
 					http.Error(w, "models.Payment not found", http.StatusNotFound)
+					return
+				}
+				if currentStatus == "paid" || currentStatus == "voided" || currentStatus == "refunded" {
+					http.Error(w, "Cannot remove slip from paid, voided, or refunded bill", http.StatusBadRequest)
 					return
 				}
 				var savedFiles []string
@@ -328,7 +505,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 					if fn != filename {
 						updatedFiles = append(updatedFiles, fn)
 					} else {
-						os.Remove(filepath.Join("./uploads", filepath.Base(fn)))
+						safeRemoveTenantUpload(masterDB, fn, accountID)
 					}
 				}
 				var firstFileName string
@@ -340,35 +517,61 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				if len(updatedFiles) == 0 {
 					newSlipPathArrayStr = "[]"
 				}
-				_, err = db.Exec("UPDATE payments SET slip_path = ?, slip_path_array = ? WHERE payment_id = ?", firstFileName, newSlipPathArrayStr, paymentID)
+				_, err = db.Exec("UPDATE payments SET slip_path = ?, slip_path_array = ?, last_updated = ? WHERE payment_id = ?", firstFileName, newSlipPathArrayStr, canonicalUTCTimestamp(), paymentID)
 				if err != nil {
 					http.Error(w, "Delete slip failed", http.StatusInternalServerError)
 					return
+				}
+				if accountID > 0 {
+					publishLineChanges(masterDB, db, accountID)
 				}
 				w.WriteHeader(http.StatusOK)
 				return
 			}
 
 			// ถ้าไม่มี filename คือลบบิลการเงินทั้งหมด
-			var roomNumber, status string
+			var roomNumber, status, slipPath, slipPathArrayStr string
 			var amount float64
-			db.QueryRow("SELECT room_number, amount, COALESCE(payment_status, 'pending') FROM payments WHERE payment_id = ?", paymentID).Scan(&roomNumber, &amount, &status)
+			err := db.QueryRow("SELECT COALESCE(room_number, ''), COALESCE(amount, 0), COALESCE(payment_status, 'pending'), COALESCE(slip_path, ''), COALESCE(slip_path_array, '[]') FROM payments WHERE payment_id = ?", paymentID).
+				Scan(&roomNumber, &amount, &status, &slipPath, &slipPathArrayStr)
+			if err != nil {
+				http.Error(w, "Payment not found", http.StatusNotFound)
+				return
+			}
+			if status == "paid" {
+				http.Error(w, "Cannot delete paid bill; use /api/payments/void or /api/payments/refund", http.StatusBadRequest)
+				return
+			}
 
-			// Allow deleting paid bills based on user request
+			var slipFiles []string
+			if slipPathArrayStr != "" && slipPathArrayStr != "[]" {
+				_ = json.Unmarshal([]byte(slipPathArrayStr), &slipFiles)
+			}
+			if slipPath != "" {
+				slipFiles = append(slipFiles, slipPath)
+			}
 
-			_, err := db.Exec("DELETE FROM payments WHERE payment_id = ?", paymentID)
+			_, err = db.Exec("DELETE FROM payments WHERE payment_id = ?", paymentID)
 			if err != nil {
 				http.Error(w, "Delete failed", http.StatusInternalServerError)
 				return
 			}
+			for _, fn := range slipFiles {
+				safeRemoveTenantUpload(masterDB, fn, accountID)
+			}
 			db.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('Delete Payment', 'ลบบิลห้อง ' || ? || ' ยอด ' || ? || ' บาท', ?)", roomNumber, amount, time.Now().Format("2006-01-02 15:04:05"))
+			if accountID > 0 {
+				publishLineChanges(masterDB, db, accountID)
+			}
 			w.WriteHeader(http.StatusOK)
 		}
 		if r.Method == "PATCH" {
+			r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 			var payload struct {
 				PaymentID     int     `json:"payment_id"`
 				Amount        float64 `json:"amount"`
 				PaymentStatus string  `json:"payment_status"`
+				Reason        string  `json:"reason"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				http.Error(w, "Invalid data", http.StatusBadRequest)
@@ -376,7 +579,8 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			}
 
 			var currentStatus string
-			if err := db.QueryRow("SELECT COALESCE(payment_status, 'pending') FROM payments WHERE payment_id = ?", payload.PaymentID).Scan(&currentStatus); err != nil {
+			var currentAmount, currentPaidAmount float64
+			if err := db.QueryRow("SELECT COALESCE(payment_status, 'pending'), COALESCE(amount, 0), COALESCE(paid_amount, 0) FROM payments WHERE payment_id = ?", payload.PaymentID).Scan(&currentStatus, &currentAmount, &currentPaidAmount); err != nil {
 				http.Error(w, "Payment not found", http.StatusNotFound)
 				return
 			}
@@ -385,7 +589,12 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				return
 			}
 
-			nowUTC := time.Now().UTC().Format(time.RFC3339Nano)
+			actorName := "unknown"
+			if adminID, ok := r.Context().Value("admin_id").(int); ok && adminID > 0 {
+				_ = masterDB.QueryRow("SELECT COALESCE(username, 'unknown') FROM admins WHERE id = ?", adminID).Scan(&actorName)
+			}
+
+			nowUTC := canonicalUTCTimestamp()
 			if payload.PaymentStatus == "paid" {
 				currentDate := time.Now().Format("2006-01-02")
 				_, err := db.Exec("UPDATE payments SET payment_status = 'paid', paid_amount = amount, payment_date = ?, last_updated = ? WHERE payment_id = ?", currentDate, nowUTC, payload.PaymentID)
@@ -393,10 +602,10 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 					http.Error(w, "Update failed", http.StatusInternalServerError)
 					return
 				}
+				_, _ = db.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					payload.PaymentID, "CONFIRM", actorName, payload.Reason, currentAmount, currentAmount, currentStatus, "paid", time.Now().Format("2006-01-02 15:04:05"))
 
-				var roomNumber, monthStr, lineUserID, slipPathStr string
-				var amount float64
-				errScan := db.QueryRow("SELECT COALESCE(p.room_number, ''), COALESCE(p.month, ''), COALESCE(p.amount, 0), COALESCE(p.slip_path, ''), COALESCE(u.line_user_id, '') FROM payments p LEFT JOIN users u ON p.room_number = u.room_number WHERE p.payment_id = ?", payload.PaymentID).Scan(&roomNumber, &monthStr, &amount, &slipPathStr, &lineUserID)
+				roomNumber, _, amount, slipPathStr, lineUserID, errScan := lookupPaymentLineUserID(db, payload.PaymentID)
 				if errScan == nil && lineUserID != "" {
 					dateStr := time.Now().Format("02/01/2006 15:04")
 					imageURL := ""
@@ -419,10 +628,10 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 					http.Error(w, "Update failed", http.StatusInternalServerError)
 					return
 				}
+				_, _ = db.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+					payload.PaymentID, "REJECT_SLIP", actorName, payload.Reason, currentAmount, currentAmount, currentStatus, "pending", time.Now().Format("2006-01-02 15:04:05"))
 
-				var roomNumber, lineUserID string
-				errScan := db.QueryRow("SELECT COALESCE(p.room_number, ''), COALESCE(u.line_user_id, '') FROM payments p LEFT JOIN users u ON p.room_number = u.room_number WHERE p.payment_id = ?", payload.PaymentID).Scan(&roomNumber, &lineUserID)
-
+				roomNumber, _, _, _, lineUserID, errScan := lookupPaymentLineUserID(db, payload.PaymentID)
 				if errScan == nil && lineUserID != "" {
 					msg := fmt.Sprintf("สลิปโอนเงินสำหรับบิลห้อง %s ไม่ถูกต้องค่ะ\nกรุณากดเมนู 'การเงิน' เพื่อตรวจสอบบิล และอัปโหลดรูปสลิปที่ถูกต้องเข้ามาใหม่อีกครั้งนะคะ", roomNumber)
 					go PushLineMessage(lineUserID, msg)
@@ -430,8 +639,12 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 
 				db.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('Reject Slip', 'ปฏิเสธสลิปบิล ' || ?, ?)", payload.PaymentID, time.Now().Format("2006-01-02 15:04:05"))
 			} else {
-				if payload.Amount < 0 {
-					http.Error(w, "จำนวนเงินห้ามติดลบ", http.StatusBadRequest)
+				if currentStatus == "paid" || currentStatus == "partial" {
+					http.Error(w, "Cannot edit paid or partial bill amount directly; use /api/payments/adjust", http.StatusBadRequest)
+					return
+				}
+				if payload.Amount < 0 || payload.Amount < currentPaidAmount {
+					http.Error(w, "จำนวนเงินห้ามติดลบหรือน้อยกว่ายอดที่ชำระแล้ว", http.StatusBadRequest)
 					return
 				}
 				_, err := db.Exec("UPDATE payments SET amount = ?, last_updated = ? WHERE payment_id = ?", payload.Amount, nowUTC, payload.PaymentID)
@@ -440,6 +653,9 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 					return
 				}
 				db.Exec("INSERT INTO system_logs (action_type, details, timestamp) VALUES ('Update Payment', 'แก้ไขยอดบิลเป็น ' || ? || ' บาท', ?)", payload.Amount, time.Now().Format("2006-01-02 15:04:05"))
+			}
+			if accountID > 0 {
+				publishLineChanges(masterDB, db, accountID)
 			}
 			w.WriteHeader(http.StatusOK)
 		}
@@ -471,10 +687,15 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		}
 
 		var payload struct {
-			PaymentID int    `json:"payment_id"`
-			Reason    string `json:"reason"`
+			PaymentID  int    `json:"payment_id"`
+			ExternalID string `json:"external_id"`
+			Reason     string `json:"reason"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
+			return
+		}
+		if payload.PaymentID <= 0 && strings.TrimSpace(payload.ExternalID) == "" {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
@@ -485,9 +706,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		var currentStatus string
-		var currentAmount float64
-		err = tx.QueryRow("SELECT COALESCE(payment_status, 'pending'), COALESCE(amount, 0) FROM payments WHERE payment_id = ?", payload.PaymentID).Scan(&currentStatus, &currentAmount)
+		resolvedPaymentID, currentStatus, currentAmount, _, err := resolvePaymentForLedger(tx, payload.PaymentID, payload.ExternalID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Payment not found", http.StatusNotFound)
@@ -500,7 +719,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		_, err = tx.Exec("UPDATE payments SET payment_status = 'voided', last_updated = ? WHERE payment_id = ?", time.Now().UTC().Format(time.RFC3339Nano), payload.PaymentID)
+		_, err = tx.Exec("UPDATE payments SET payment_status = 'voided', last_updated = ? WHERE payment_id = ?", canonicalUTCTimestamp(), resolvedPaymentID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Update failed", http.StatusInternalServerError)
@@ -511,7 +730,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		adminName := "unknown"
 		_ = masterDB.QueryRow("SELECT COALESCE(username, 'unknown') FROM admins WHERE id = ?", adminID).Scan(&adminName)
 
-		_, err = tx.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", payload.PaymentID, "VOID", adminName, payload.Reason, currentAmount, currentAmount, currentStatus, "voided", time.Now().Format("2006-01-02 15:04:05"))
+		_, err = tx.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", resolvedPaymentID, "VOID", adminName, payload.Reason, currentAmount, currentAmount, currentStatus, "voided", time.Now().Format("2006-01-02 15:04:05"))
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Audit log failed", http.StatusInternalServerError)
@@ -521,6 +740,9 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		if err := tx.Commit(); err != nil {
 			http.Error(w, "Commit failed", http.StatusInternalServerError)
 			return
+		}
+		if accountID := resolveRequestAccountID(masterDB, r); accountID > 0 {
+			publishLineChanges(masterDB, db, accountID)
 		}
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]string{"message": "Void successful"})
@@ -552,10 +774,15 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		}
 
 		var payload struct {
-			PaymentID int    `json:"payment_id"`
-			Reason    string `json:"reason"`
+			PaymentID  int    `json:"payment_id"`
+			ExternalID string `json:"external_id"`
+			Reason     string `json:"reason"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
+			return
+		}
+		if payload.PaymentID <= 0 && strings.TrimSpace(payload.ExternalID) == "" {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
@@ -566,9 +793,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		var currentStatus string
-		var currentAmount float64
-		err = tx.QueryRow("SELECT COALESCE(payment_status, 'pending'), COALESCE(amount, 0) FROM payments WHERE payment_id = ?", payload.PaymentID).Scan(&currentStatus, &currentAmount)
+		resolvedPaymentID, currentStatus, currentAmount, _, err := resolvePaymentForLedger(tx, payload.PaymentID, payload.ExternalID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Payment not found", http.StatusNotFound)
@@ -581,7 +806,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		_, err = tx.Exec("UPDATE payments SET payment_status = 'refunded', last_updated = ? WHERE payment_id = ?", time.Now().UTC().Format(time.RFC3339Nano), payload.PaymentID)
+		_, err = tx.Exec("UPDATE payments SET payment_status = 'refunded', last_updated = ? WHERE payment_id = ?", canonicalUTCTimestamp(), resolvedPaymentID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Update failed", http.StatusInternalServerError)
@@ -592,7 +817,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		adminName := "unknown"
 		_ = masterDB.QueryRow("SELECT COALESCE(username, 'unknown') FROM admins WHERE id = ?", adminID).Scan(&adminName)
 
-		_, err = tx.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", payload.PaymentID, "REFUND", adminName, payload.Reason, currentAmount, currentAmount, currentStatus, "refunded", time.Now().Format("2006-01-02 15:04:05"))
+		_, err = tx.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", resolvedPaymentID, "REFUND", adminName, payload.Reason, currentAmount, currentAmount, currentStatus, "refunded", time.Now().Format("2006-01-02 15:04:05"))
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Audit log failed", http.StatusInternalServerError)
@@ -602,6 +827,9 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		if err := tx.Commit(); err != nil {
 			http.Error(w, "Commit failed", http.StatusInternalServerError)
 			return
+		}
+		if accountID := resolveRequestAccountID(masterDB, r); accountID > 0 {
+			publishLineChanges(masterDB, db, accountID)
 		}
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]string{"message": "Refund successful"})
@@ -632,11 +860,16 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		}
 
 		var payload struct {
-			PaymentID int     `json:"payment_id"`
-			NewAmount float64 `json:"new_amount"`
-			Reason    string  `json:"reason"`
+			PaymentID  int     `json:"payment_id"`
+			ExternalID string  `json:"external_id"`
+			NewAmount  float64 `json:"new_amount"`
+			Reason     string  `json:"reason"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "Invalid payload", http.StatusBadRequest)
+			return
+		}
+		if payload.PaymentID <= 0 && strings.TrimSpace(payload.ExternalID) == "" {
 			http.Error(w, "Invalid payload", http.StatusBadRequest)
 			return
 		}
@@ -651,9 +884,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		var currentStatus string
-		var currentAmount float64
-		err = tx.QueryRow("SELECT COALESCE(payment_status, 'pending'), COALESCE(amount, 0) FROM payments WHERE payment_id = ?", payload.PaymentID).Scan(&currentStatus, &currentAmount)
+		resolvedPaymentID, currentStatus, currentAmount, paidAmount, err := resolvePaymentForLedger(tx, payload.PaymentID, payload.ExternalID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Payment not found", http.StatusNotFound)
@@ -665,8 +896,13 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			http.Error(w, "Cannot adjust paid, voided, or refunded bills", http.StatusBadRequest)
 			return
 		}
+		if payload.NewAmount < paidAmount {
+			tx.Rollback()
+			http.Error(w, "New amount cannot be less than paid amount", http.StatusBadRequest)
+			return
+		}
 
-		_, err = tx.Exec("UPDATE payments SET amount = ?, last_updated = ? WHERE payment_id = ?", payload.NewAmount, time.Now().UTC().Format(time.RFC3339Nano), payload.PaymentID)
+		_, err = tx.Exec("UPDATE payments SET amount = ?, last_updated = ? WHERE payment_id = ?", payload.NewAmount, canonicalUTCTimestamp(), resolvedPaymentID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Update failed", http.StatusInternalServerError)
@@ -677,7 +913,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		adminName := "unknown"
 		_ = masterDB.QueryRow("SELECT COALESCE(username, 'unknown') FROM admins WHERE id = ?", adminID).Scan(&adminName)
 
-		_, err = tx.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", payload.PaymentID, "ADJUST", adminName, payload.Reason, currentAmount, payload.NewAmount, currentStatus, currentStatus, time.Now().Format("2006-01-02 15:04:05"))
+		_, err = tx.Exec("INSERT INTO financial_audits (payment_id, action_type, actor, reason, previous_amount, new_amount, previous_status, new_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", resolvedPaymentID, "ADJUST", adminName, payload.Reason, currentAmount, payload.NewAmount, currentStatus, currentStatus, time.Now().Format("2006-01-02 15:04:05"))
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Audit log failed", http.StatusInternalServerError)
@@ -687,6 +923,9 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		if err := tx.Commit(); err != nil {
 			http.Error(w, "Commit failed", http.StatusInternalServerError)
 			return
+		}
+		if accountID := resolveRequestAccountID(masterDB, r); accountID > 0 {
+			publishLineChanges(masterDB, db, accountID)
 		}
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]string{"message": "Adjustment successful"})

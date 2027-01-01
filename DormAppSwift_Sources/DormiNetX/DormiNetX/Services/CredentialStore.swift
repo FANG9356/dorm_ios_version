@@ -44,6 +44,18 @@ struct KeychainValueStore: SecureValueStore {
     }
 }
 
+final class InMemorySecureValueStore: SecureValueStore {
+    private var storage: [String: Data] = [:]
+
+    func read(_ key: String) throws -> Data? {
+        storage[key]
+    }
+
+    func write(_ data: Data?, key: String) throws {
+        storage[key] = data
+    }
+}
+
 @MainActor
 final class CredentialStore: ObservableObject {
     static let shared = CredentialStore()
@@ -56,7 +68,13 @@ final class CredentialStore: ObservableObject {
     private let defaults: UserDefaults
 
     init(secure: (any SecureValueStore)? = nil, defaults: UserDefaults = .standard) {
-        self.secure = secure ?? KeychainValueStore()
+        if let secure {
+            self.secure = secure
+        } else if ProcessInfo.processInfo.arguments.contains("-UITesting") {
+            self.secure = InMemorySecureValueStore()
+        } else {
+            self.secure = KeychainValueStore()
+        }
         self.defaults = defaults
         do {
             try migrateLegacyValues()

@@ -442,7 +442,7 @@ class SyncManager: ObservableObject {
         let backup = LocalBackupEnvelope(
             snapshot: snapshot,
             slipFiles: collectSlipFiles(from: snapshot),
-            appBackgroundKind: UserDefaults.standard.string(forKey: AppBackgroundManager.kindKey),
+            appBackgroundKind: defaults.string(forKey: AppBackgroundManager.kindKey),
             appBackgroundFile: collectAppBackgroundFile()
         )
         return try encoded(backup)
@@ -500,7 +500,7 @@ class SyncManager: ObservableObject {
             if maints.contains(where: { $0.isDirty || $0.isDeletedLocally }) { return true }
             
             let types = try context.fetch(FetchDescriptor<RoomType>())
-            if types.contains(where: { $0.isDirty }) { return true }
+            if types.contains(where: { $0.isDirty || $0.isDeletedLocally }) { return true }
             
             return false
         } catch { 
@@ -597,7 +597,7 @@ class SyncManager: ObservableObject {
             maintenance: try modelContext.fetch(FetchDescriptor<Maintenance>()).filter { !$0.isDeletedLocally }.map {
                 MaintenanceSnapshot(id: $0.id, serverId: $0.serverId, roomNumber: $0.roomNumber, issue: $0.issue, status: $0.status, cost: $0.cost, reportedAt: $0.reportedAt, resolvedAt: $0.resolvedAt, paymentMethod: $0.paymentMethod, slipPath: $0.slipPath, issueImage: $0.issueImage, quoteApprovedAt: $0.quoteApprovedAt, lastUpdated: $0.lastUpdated)
             },
-            roomTypes: try modelContext.fetch(FetchDescriptor<RoomType>()).map {
+            roomTypes: try modelContext.fetch(FetchDescriptor<RoomType>()).filter { !$0.isDeletedLocally }.map {
                 RoomTypeSnapshot(id: $0.id, serverId: $0.serverId, name: $0.name, price: $0.price, waterFee: $0.waterFee, electricFee: $0.electricFee, commonFee: $0.commonFee, lateFee: $0.lateFee, lastUpdated: $0.lastUpdated)
             },
             logs: try modelContext.fetch(FetchDescriptor<LocalSystemLog>()).map {
@@ -629,9 +629,9 @@ class SyncManager: ObservableObject {
     }
 
     private func collectAppBackgroundFile() -> LocalBackupFilePayload? {
-        let kind = UserDefaults.standard.string(forKey: AppBackgroundManager.kindKey) ?? AppBackgroundKind.system.rawValue
+        let kind = defaults.string(forKey: AppBackgroundManager.kindKey) ?? AppBackgroundKind.system.rawValue
         guard kind != AppBackgroundKind.system.rawValue,
-              let fileName = UserDefaults.standard.string(forKey: AppBackgroundManager.fileNameKey),
+              let fileName = defaults.string(forKey: AppBackgroundManager.fileNameKey),
               let url = AppBackgroundManager.url(for: fileName),
               FileManager.default.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url) else {
@@ -650,9 +650,9 @@ class SyncManager: ObservableObject {
            let kind = backup.appBackgroundKind,
            kind != AppBackgroundKind.system.rawValue {
             let fileName = try AppBackgroundManager.restoreFileData(background.data, fileName: background.fileName)
-            UserDefaults.standard.set(kind, forKey: AppBackgroundManager.kindKey)
-            UserDefaults.standard.set(fileName, forKey: AppBackgroundManager.fileNameKey)
-            UserDefaults.standard.set(UUID().uuidString, forKey: AppBackgroundManager.updateTokenKey)
+            defaults.set(kind, forKey: AppBackgroundManager.kindKey)
+            defaults.set(fileName, forKey: AppBackgroundManager.fileNameKey)
+            defaults.set(UUID().uuidString, forKey: AppBackgroundManager.updateTokenKey)
         }
     }
 
@@ -765,7 +765,6 @@ class SyncManager: ObservableObject {
         try applySnapshot(verifiedSnapshot, modelContext: modelContext)
         checkpoint.version = version
         try? outbox.remove(accountID: accountID)
-        checkpoint.pending = false
         await downloadMissingRemoteMedia(from: verifiedSnapshot)
         if !onlyIfRecent {
             message = version == currentVersion ? "ซ่อมข้อมูลในเครื่องจาก cloud แล้ว" : "ดึงข้อมูลล่าสุดแล้ว"
@@ -788,7 +787,7 @@ class SyncManager: ObservableObject {
         let dirtyTransactions = (try modelContext.fetch(FetchDescriptor<PaymentTransaction>())).filter { $0.isDirty }
         let dirtyReceipts = (try modelContext.fetch(FetchDescriptor<FinancialReceipt>())).filter { $0.isDirty }
         let dirtyMaintenance = (try modelContext.fetch(FetchDescriptor<Maintenance>())).filter { $0.isDirty || $0.isDeletedLocally }
-        let dirtyRoomTypes = (try modelContext.fetch(FetchDescriptor<RoomType>())).filter { $0.isDirty }
+        let dirtyRoomTypes = (try modelContext.fetch(FetchDescriptor<RoomType>())).filter { $0.isDirty || $0.isDeletedLocally }
 
         let remoteMaintenance = Dictionary(remote.maintenance.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         let mergeableDirtyMaintenance = dirtyMaintenance.filter { item in
@@ -796,6 +795,9 @@ class SyncManager: ObservableObject {
             let hasCost = item.cost > 0 || ["รออนุมัติค่าใช้จ่าย", "ปฏิเสธค่าใช้จ่าย", "รอตรวจสอบชำระเงิน"].contains(item.status)
             let remoteStatus = remoteItem.status.isEmpty ? "รอดำเนินการ" : remoteItem.status
             let localStatus = item.status.isEmpty ? "รอดำเนินการ" : item.status
+            if remoteStatus == "รออนุมัติค่าใช้จ่าย" && localStatus == "กำลังติดต่อช่าง" {
+                return true
+            }
             return MaintenanceWorkflow.canTransition(
                 from: remoteStatus,
                 to: localStatus,
@@ -843,7 +845,8 @@ class SyncManager: ObservableObject {
                                             changed: Set(mergeableDirtyMaintenance.filter { !$0.isDeletedLocally }.map(\.id)),
                                             deleted: Set(dirtyMaintenance.filter(\.isDeletedLocally).map(\.id)))
         merged.roomTypes = mergeSnapshots(remote: remote.roomTypes, local: local.roomTypes,
-                                          changed: Set(dirtyRoomTypes.map(\.id)), deleted: [])
+                                          changed: Set(dirtyRoomTypes.filter { !$0.isDeletedLocally }.map(\.id)),
+                                          deleted: Set(dirtyRoomTypes.filter(\.isDeletedLocally).map(\.id)))
         merged.logs = mergeSnapshotLogs(remote: remote.logs, local: local.logs)
         merged.snapshotID = UUID().uuidString
         merged.version = remoteVersion + 1
@@ -1110,7 +1113,9 @@ class SyncManager: ObservableObject {
         for item in try modelContext.fetch(FetchDescriptor<Maintenance>()) {
             if item.isDeletedLocally { modelContext.delete(item) } else { item.isDirty = false }
         }
-        for item in try modelContext.fetch(FetchDescriptor<RoomType>()) { item.isDirty = false }
+        for item in try modelContext.fetch(FetchDescriptor<RoomType>()) {
+            if item.isDeletedLocally { modelContext.delete(item) } else { item.isDirty = false }
+        }
         try modelContext.save()
         checkpoint.pending = false
     }
@@ -1175,11 +1180,11 @@ class SyncManager: ObservableObject {
     }
 
     private func deviceID() -> String {
-        if let existing = UserDefaults.standard.string(forKey: "deviceID"), !existing.isEmpty {
+        if let existing = defaults.string(forKey: "deviceID"), !existing.isEmpty {
             return existing
         }
         let id = UUID().uuidString
-        UserDefaults.standard.set(id, forKey: "deviceID")
+        defaults.set(id, forKey: "deviceID")
         return id
     }
 

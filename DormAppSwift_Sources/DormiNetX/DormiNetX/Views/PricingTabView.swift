@@ -5,7 +5,7 @@ struct PricingTabView: View {
     @Binding var showAddRoomType: Bool
     @Environment(\.modelContext) private var modelContext
     @AppStorage("defaultDepositPercent") private var defaultDepositPercent = 5.0
-    @Query(sort: \RoomType.name) private var roomTypes: [RoomType]
+    @Query(sort: \RoomType.name) private var allRoomTypes: [RoomType]
     @Query(sort: \Room.roomNumber) private var allRooms: [Room]
     @Query(sort: \DormUser.roomNumber) private var users: [DormUser]
     @State private var editingRoomType: RoomType?
@@ -16,6 +16,10 @@ struct PricingTabView: View {
     @State private var roomToDelete: Room?
     @State private var searchText = ""
     @State private var validationError: String?
+
+    private var roomTypes: [RoomType] {
+        allRoomTypes.filter { !$0.isDeletedLocally }
+    }
 
     private var rooms: [Room] {
         allRooms.filter { !$0.isDeletedLocally }
@@ -154,8 +158,16 @@ struct PricingTabView: View {
         .confirmationDialog("ลบประเภทห้องนี้หรือไม่", isPresented: roomTypeDeleteDialogBinding) {
             Button("ลบ \(roomTypeToDelete?.name ?? "")", role: .destructive) {
                 guard let roomType = roomTypeToDelete else { return }
+                let targetName = clean(roomType.name)
+                if rooms.contains(where: { clean($0.roomType).caseInsensitiveCompare(targetName) == .orderedSame }) {
+                    validationError = String(localized: "ไม่สามารถลบประเภทห้องนี้ได้ เนื่องจากยังมีห้องพักใช้งานอยู่")
+                    roomTypeToDelete = nil
+                    return
+                }
+                roomType.isDeletedLocally = true
+                roomType.isDirty = true
+                roomType.lastUpdated = Date()
                 modelContext.insert(LocalSystemLog(action: "ลบประเภทห้อง", details: roomType.name))
-                modelContext.delete(roomType)
                 saveAndPush()
                 roomTypeToDelete = nil
             }

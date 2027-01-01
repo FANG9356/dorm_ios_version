@@ -103,6 +103,7 @@ struct RoomListView: View {
                             }
                         }
                         .buttonStyle(PressableButtonStyle())
+                        .accessibilityIdentifier("SidebarMenuButton")
                         
                         Text(LocalizedStringKey(selectedTab.rawValue))
                             .font(.custom("SukhumvitSet-Bold", size: 24))
@@ -150,6 +151,7 @@ struct RoomListView: View {
                     .padding(.trailing, 16)
                     .padding(.bottom, 0)
                     .ignoresSafeArea(.all, edges: .bottom)
+                    .accessibilityIdentifier("FloatingAddButton")
                     .transition(
                         .asymmetric(
                             insertion: .scale(scale: 0.72).combined(with: .opacity).combined(with: .offset(y: 18)),
@@ -188,6 +190,8 @@ struct RoomListView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .offset(x: isSidebarOpen ? 0 : -(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds.width }.first ?? 400))
                 .ignoresSafeArea()
+                .accessibilityHidden(!isSidebarOpen)
+                .allowsHitTesting(isSidebarOpen)
         }
         .overlay {
             if showSyncOverlay {
@@ -239,9 +243,9 @@ struct RoomListView: View {
         )
         .task {
             await syncManager.syncWithGoBackend(modelContext: modelContext)
+            ensureCurrentMonthPaymentsIfNeeded()
         }
         .onAppear {
-            ensureCurrentMonthPaymentsIfNeeded()
             scheduleAutoPullCheck()
             scheduleBookingPromotionCheck()
             
@@ -267,11 +271,11 @@ struct RoomListView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                ensureCurrentMonthPaymentsIfNeeded()
                 scheduleBookingPromotionCheck()
                 if !syncManager.isSyncing {
                     Task {
                         await syncManager.syncWithGoBackend(modelContext: modelContext)
+                        ensureCurrentMonthPaymentsIfNeeded()
                     }
                 }
             }
@@ -425,7 +429,7 @@ struct RoomListView: View {
                 continue
             }
 
-            let payment = generatedPayment(for: user, month: month)
+            let payment = InvoiceGenerator.buildPayment(for: user, month: month, roomType: roomType(for: user))
             modelContext.insert(payment)
             do {
                 _ = try PaymentLedger.recordUnrecordedBalance(for: payment, in: modelContext, source: "automatic-billing")
@@ -450,37 +454,6 @@ struct RoomListView: View {
         }
     }
 
-    private func generatedPayment(for user: DormUser, month: String) -> Payment {
-        let payment = Payment(month: month)
-        let roomType = roomType(for: user)
-        let rent = roomType?.price ?? 0
-        let isBooking = user.status == "จอง"
-        let isMoveInMonth = month == moveInMonth(for: user)
-        let amount = isBooking ? user.deposit : rent + (isMoveInMonth ? user.deposit : 0)
-
-        payment.userId = stableLocalUserID(for: user)
-        payment.roomNumber = user.roomNumber
-        payment.rentFee = isBooking ? user.deposit : rent
-        payment.waterFee = 0
-        payment.electricFee = 0
-        payment.commonFee = 0
-        payment.lateFee = 0
-        payment.applianceFee = 0
-        payment.amount = amount
-        payment.method = paymentMethodLabel(for: user)
-        payment.slipPath = user.bookingSlips.first ?? ""
-        payment.slipPathArray = user.bookingSlips
-        payment.paymentPlan = isBooking ? "booking" : "monthly"
-        payment.installmentPhase = user.installmentMonths
-        payment.dueDate = dueDateKey(for: month)
-        payment.paymentStatus = inferredPaymentStatus(for: user, isMoveInMonth: isMoveInMonth)
-        payment.paidAmount = payment.paymentStatus == "paid" ? amount : (payment.paymentStatus == "partial" ? user.installmentAmount : 0)
-        payment.paymentDate = payment.paymentStatus == "pending" ? "" : currentDateString()
-        payment.lastUpdated = Date()
-        payment.isDirty = true
-        return payment
-    }
-
     private func shouldCreatePayment(for user: DormUser, month: String) -> Bool {
         if user.status == "จอง" {
             return month == moveInMonth(for: user)
@@ -491,22 +464,9 @@ struct RoomListView: View {
         return month >= moveInMonth
     }
 
-    private func inferredPaymentStatus(for user: DormUser, isMoveInMonth: Bool) -> String {
-        guard isMoveInMonth else { return "pending" }
-        if user.paymentMethod == "installment" { return "partial" }
-        if user.paymentMethod == "full_payment" { return "paid" }
-        return "pending"
-    }
-
-    private func paymentMethodLabel(for user: DormUser) -> String {
-        let method = user.paymentMethod == "installment" ? String(localized: "ผ่อนชำระ") : (user.paymentMethod == "full_payment" ? String(localized: "ชำระเต็มจำนวน") : String(localized: "รอระบุ"))
-        let channel = user.paymentChannel == "cash" ? String(localized: "เงินสด") : (user.paymentChannel == "bank_transfer" ? String(localized: "โอนผ่านธนาคาร") : String(localized: "ยังไม่ได้ระบุช่องทาง"))
-        return String(localized: "\(method) • \(channel)")
-    }
-
     private func roomType(for user: DormUser) -> RoomType? {
         guard let room = rooms.first(where: { clean($0.roomNumber) == clean(user.roomNumber) && !$0.isDeletedLocally }) else { return nil }
-        return roomTypes.first { clean($0.name) == clean(room.roomType) }
+        return roomTypes.first { !$0.isDeletedLocally && clean($0.name) == clean(room.roomType) }
     }
 
     private func isPayment(_ payment: Payment, for user: DormUser) -> Bool {
@@ -522,20 +482,6 @@ struct RoomListView: View {
 
     private func currentMonthKey() -> String {
         AppDate.monthKey(from: Date())
-    }
-
-    private func dueDateKey(for month: String) -> String {
-        guard let date = AppDate.date(fromStorageMonth: month) else { return "" }
-
-        var components = AppDate.gregorianCalendar.dateComponents([.year, .month], from: date)
-        components.month = (components.month ?? 1) + 1
-        components.day = 0
-        let dueDate = AppDate.gregorianCalendar.date(from: components) ?? date
-        return AppDate.dateKey(from: dueDate)
-    }
-
-    private func currentDateString() -> String {
-        AppDate.dateKey(from: Date())
     }
 
     private func clean(_ value: String) -> String {
