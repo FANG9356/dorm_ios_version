@@ -1,12 +1,16 @@
 package handlers
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/qrcode"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -200,5 +204,28 @@ func TestMaintenanceCancelledFlexMessageRendersCleanly(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("cancelled maintenance flex missing %q: %s", want, msg)
 		}
+	}
+}
+
+func TestBrandedLineQRRemainsScannable(t *testing.T) {
+	payload := "00020101021229370016A000000677010111011300669619509435802TH530376454073280.006304ABCD"
+	pngBytes, err := renderBrandedLineQRPNG(payload)
+	if err != nil {
+		t.Fatalf("renderBrandedLineQRPNG failed: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("png.Decode failed: %v", err)
+	}
+	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
+	if err != nil {
+		t.Fatalf("NewBinaryBitmapFromImage failed: %v", err)
+	}
+	res, err := qrcode.NewQRCodeReader().Decode(bmp, nil)
+	if err != nil {
+		t.Fatalf("branded QR failed to decode: %v", err)
+	}
+	if res.GetText() != payload {
+		t.Fatalf("decoded QR text = %q, want %q", res.GetText(), payload)
 	}
 }

@@ -5,8 +5,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
+	"image"
+	"image/draw"
 	"image/png"
 	"io"
 	"net/http"
@@ -19,7 +22,11 @@ import (
 
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/qrcode"
+	"github.com/makiuchi-d/gozxing/qrcode/decoder"
 )
+
+//go:embed assets/qr_brand_logo.png
+var qrBrandLogoPNG []byte
 
 const lineMediaURLLifetime = 24 * time.Hour
 
@@ -112,15 +119,9 @@ func HandleSignedLineQR() http.HandlerFunc {
 			http.Error(w, "QR not found", http.StatusNotFound)
 			return
 		}
-		writer := qrcode.NewQRCodeWriter()
-		matrix, err := writer.Encode(payload, gozxing.BarcodeFormat_QR_CODE, 360, 360, nil)
+		pngBytes, err := renderBrandedLineQRPNG(payload)
 		if err != nil {
 			http.Error(w, "QR generation failed", http.StatusInternalServerError)
-			return
-		}
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, matrix); err != nil {
-			http.Error(w, "QR encoding failed", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "image/png")
@@ -128,9 +129,39 @@ func HandleSignedLineQR() http.HandlerFunc {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
-			_, _ = w.Write(buf.Bytes())
+			_, _ = w.Write(pngBytes)
 		}
 	}
+}
+
+func renderBrandedLineQRPNG(payload string) ([]byte, error) {
+	const qrSize = 420
+	hints := map[gozxing.EncodeHintType]interface{}{
+		gozxing.EncodeHintType_ERROR_CORRECTION: decoder.ErrorCorrectionLevel_H,
+		gozxing.EncodeHintType_MARGIN:           2,
+	}
+	writer := qrcode.NewQRCodeWriter()
+	matrix, err := writer.Encode(payload, gozxing.BarcodeFormat_QR_CODE, qrSize, qrSize, hints)
+	if err != nil {
+		return nil, err
+	}
+
+	canvas := image.NewRGBA(image.Rect(0, 0, qrSize, qrSize))
+	draw.Draw(canvas, canvas.Bounds(), matrix, image.Point{}, draw.Src)
+
+	if len(qrBrandLogoPNG) > 0 {
+		if logoImg, err := png.Decode(bytes.NewReader(qrBrandLogoPNG)); err == nil {
+			lb := logoImg.Bounds()
+			offset := image.Pt((qrSize-lb.Dx())/2, (qrSize-lb.Dy())/2)
+			draw.Draw(canvas, image.Rect(offset.X, offset.Y, offset.X+lb.Dx(), offset.Y+lb.Dy()), logoImg, lb.Min, draw.Over)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, canvas); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // HandleSignedLineMedia serves a private upload only while its HMAC URL is

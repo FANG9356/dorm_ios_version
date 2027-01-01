@@ -701,3 +701,12 @@
 - **คำขอ:** ปรับ `buildMaintenanceCancelledFlexMessage` ให้เข้ากับธีมหลักของการ์ดแจ้งซ่อม (และไม่ตัดคำ `ห้อง 1...`)
 - **การแก้ไข:** ปรับ `backend-dorm/handlers/line_bot.go` ให้ใช้หัวการ์ด `"แจ้งซ่อม"` + `"ห้อง ..."` (`flex: 4` / `flex: 2`), แถว `แจ้งเมื่อ`/`อัปเดตล่าสุด`, และกล่องสรุปสีเทา `#F3F4F6` โทนเดียวกับการ์ดสถานะงานซ่อมหลัก
 - **ผลการทดสอบ:** `go vet ./...` และ `go test -count=1 ./...` ผ่าน 100%
+
+## 2027-01-01 16:34 (+07:00) | ออกแบบและฝังโลโก้แบรนด์ตรงกลาง PromptPay QR Code (`/line-qr`)
+
+- **คำขอ:** ใส่โลโก้แบรนด์ DormiNetX ตรงกลาง PromptPay QR Code ที่ส่งใน LINE
+- **การแก้ไข:**
+  - `backend-dorm/handlers/assets/qr_brand_logo.png`: สร้าง badge โลโก้ `92x92` มุมโค้งพร้อมขอบสีขาวจาก `AppIcon.png`
+  - `backend-dorm/handlers/api_media.go`: เพิ่ม `renderBrandedLineQRPNG` ใช้ `ErrorCorrectionLevel_H` (30% recovery), ขนาด `420x420` และฝังโลโก้ตรงกลางผ่าน `//go:embed`
+  - `backend-dorm/handlers/line_bot_invoice_test.go`: เพิ่ม `TestBrandedLineQRRemainsScannable` ยืนยันว่าสแกนถอดรหัส payload กลับได้ตรง 100%
+- **ผลการทดสอบ:** `go vet ./...`, `go test -count=1 ./...`, และ `go test -count=1 -race ./handlers ./core` ผ่าน 100%
