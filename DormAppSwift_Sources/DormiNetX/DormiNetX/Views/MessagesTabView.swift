@@ -43,26 +43,10 @@ struct MessagesTabView: View {
                 }
             }
 
-            // Search bar matching Tenants / Maintenance / Rooms style
-            GlassCard {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    TextField("ค้นหาห้อง, ชื่อลูกบ้าน, ข้อความ...", text: $searchText)
-                        .font(.custom("SukhumvitSet-Text", size: 14))
-                        .textFieldStyle(.plain)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 14))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+            ManagementSearchField(
+                text: $searchText,
+                placeholder: "ค้นหาห้อง, ชื่อลูกบ้าน, ข้อความ..."
+            )
 
             if let errorMessage, !errorMessage.isEmpty {
                 GlassCard {
@@ -108,6 +92,7 @@ struct MessagesTabView: View {
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
                 }
             } else {
                 LazyVStack(spacing: 12) {
@@ -122,6 +107,9 @@ struct MessagesTabView: View {
                 }
             }
         }
+        .padding(.top, 106)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 32)
         .task {
             await loadThreads(showSpinner: true)
         }
