@@ -196,7 +196,7 @@ func TestMaintenanceCancelledFlexMessageRendersCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := string(encoded)
-	for _, want := range []string{"ยกเลิกรายการแจ้งซ่อม", "ห้อง 104", "ก๊อกน้ำรั่ว", "ผู้ดูแลระบบได้ลบรายการแจ้งซ่อมนี้ออกจากระบบแล้ว"} {
+	for _, want := range []string{"ยกเลิกรายการแจ้งซ่อม", "ห้อง 104", "ก๊อกน้ำรั่ว", "ผู้ดูแลได้ลบรายการนี้ออกจากระบบแล้ว"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("cancelled maintenance flex missing %q: %s", want, msg)
 		}

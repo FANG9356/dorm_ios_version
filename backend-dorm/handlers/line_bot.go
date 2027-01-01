@@ -2154,42 +2154,64 @@ func buildMaintenanceCancelledFlexMessage(notification maintenanceStatusNotifica
 	roomNumber := strings.TrimSpace(notification.RoomNumber)
 	issue := strings.TrimSpace(notification.Issue)
 	updatedAt := formatThaiMaintenanceDateTime(notification.LastUpdated, fallbackTime, true)
+	reportedAt := formatThaiMaintenanceDateTime(notification.ReportedAt, time.Time{}, false)
+
+	detailRows := []interface{}{
+		map[string]interface{}{
+			"type": "box", "layout": "horizontal", "alignItems": "center",
+			"contents": []interface{}{
+				map[string]interface{}{"type": "text", "text": "สถานะ", "size": "xs", "color": "#6B7280", "flex": 2},
+				map[string]interface{}{"type": "text", "text": "ยกเลิกรายการ", "size": "xs", "color": "#DC2626", "weight": "bold", "align": "end", "flex": 4},
+			},
+		},
+	}
+	if reportedAt != "-" {
+		detailRows = append(detailRows, maintenanceFlexDetailRow("แจ้งเมื่อ", reportedAt))
+	}
+	detailRows = append(detailRows, maintenanceFlexDetailRow("อัปเดตล่าสุด", updatedAt))
 
 	return map[string]interface{}{
 		"type": "flex", "altText": "ยกเลิกรายการแจ้งซ่อม",
 		"contents": map[string]interface{}{
 			"type": "bubble", "size": "mega",
 			"body": map[string]interface{}{
-				"type": "box", "layout": "vertical", "paddingAll": "20px",
+				"type": "box", "layout": "vertical", "paddingAll": "20px", "spacing": "md",
 				"contents": []interface{}{
 					map[string]interface{}{
 						"type": "box", "layout": "horizontal", "alignItems": "center",
 						"contents": []interface{}{
-							map[string]interface{}{"type": "text", "text": "แจ้งซ่อม", "size": "lg", "color": "#111827", "weight": "bold", "flex": 4},
-							map[string]interface{}{"type": "text", "text": "ห้อง " + roomNumber, "size": "sm", "color": "#6B7280", "weight": "bold", "align": "end", "flex": 2},
+							map[string]interface{}{"type": "text", "text": "แจ้งซ่อม", "size": "sm", "color": "#6B7280", "weight": "bold", "flex": 4},
+							map[string]interface{}{
+								"type": "box", "layout": "vertical", "backgroundColor": "#F3F4F6", "cornerRadius": "100px",
+								"paddingTop": "4px", "paddingBottom": "4px", "paddingStart": "10px", "paddingEnd": "10px",
+								"contents": []interface{}{
+									map[string]interface{}{"type": "text", "text": "ห้อง " + roomNumber, "size": "xs", "color": "#374151", "weight": "bold", "align": "center"},
+								},
+							},
 						},
 					},
 					map[string]interface{}{
-						"type": "text", "text": issue, "size": "md", "color": "#111827", "weight": "bold", "margin": "sm", "wrap": true,
+						"type": "text", "text": issue, "size": "xl", "color": "#111827", "weight": "bold", "wrap": true,
 					},
-					map[string]interface{}{"type": "separator", "color": "#E5E7EB", "margin": "md"},
+					map[string]interface{}{"type": "separator", "color": "#E5E7EB"},
 					map[string]interface{}{
-						"type": "box", "layout": "vertical", "margin": "md", "spacing": "sm",
-						"contents": []interface{}{
-							maintenanceFlexDetailRow("อัปเดตล่าสุด", updatedAt),
-						},
+						"type": "box", "layout": "vertical", "spacing": "sm",
+						"contents": detailRows,
 					},
 					map[string]interface{}{
-						"type": "box", "layout": "vertical", "margin": "lg", "paddingAll": "12px", "backgroundColor": "#FEF2F2", "cornerRadius": "12px", "spacing": "xs",
+						"type": "box", "layout": "vertical", "paddingAll": "14px",
+						"backgroundColor": "#F9FAFB", "borderColor": "#E5E7EB", "borderWidth": "1px",
+						"cornerRadius": "12px", "spacing": "xs",
 						"contents": []interface{}{
 							map[string]interface{}{
-								"type": "text", "text": "สถานะงานซ่อม", "size": "xs", "color": "#991B1B", "wrap": true,
+								"type": "box", "layout": "horizontal", "alignItems": "center", "spacing": "sm",
+								"contents": []interface{}{
+									map[string]interface{}{"type": "box", "layout": "vertical", "width": "8px", "height": "8px", "cornerRadius": "4px", "backgroundColor": "#EF4444", "contents": []interface{}{}},
+									map[string]interface{}{"type": "text", "text": "ยกเลิกรายการแจ้งซ่อม", "size": "sm", "color": "#111827", "weight": "bold"},
+								},
 							},
 							map[string]interface{}{
-								"type": "text", "text": "ยกเลิกรายการ", "size": "md", "color": "#B91C1C", "wrap": true, "weight": "bold",
-							},
-							map[string]interface{}{
-								"type": "text", "text": "ผู้ดูแลระบบได้ลบรายการแจ้งซ่อมนี้ออกจากระบบแล้ว", "size": "xs", "color": "#7F1D1D", "wrap": true,
+								"type": "text", "text": "ผู้ดูแลได้ลบรายการนี้ออกจากระบบแล้ว", "size": "xs", "color": "#6B7280", "wrap": true,
 							},
 						},
 					},

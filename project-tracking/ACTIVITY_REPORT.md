@@ -689,3 +689,9 @@
   - `backend-dorm/handlers/api_maintenances.go`: เพิ่มการคิวแจ้งเตือน `"ยกเลิกรายการ"` ใน `DELETE /api/maintenances`
   - `backend-dorm/handlers/line_bot_invoice_test.go`: เพิ่ม `TestMaintenanceCancelledFlexMessageRendersCleanly`
 - **ผลการทดสอบ:** `go vet ./...`, `go test -count=1 ./...`, และ `go test -count=1 -race ./handlers ./core` ผ่านทั้งหมด (0 data races)
+
+## 2027-01-01 15:52 (+07:00) | ปรับปรุงการจัดเรียงการ์ด LINE แจ้งลบรายการซ่อม (`buildMaintenanceCancelledFlexMessage`)
+
+- **คำขอ:** ปรับการจัดเรียงและความสวยงามของการ์ด LINE Flex เมื่อลบรายการแจ้งซ่อม
+- **การแก้ไข:** ปรับ `buildMaintenanceCancelledFlexMessage` ใน `backend-dorm/handlers/line_bot.go` ให้แยก badge ห้อง (`ห้อง ...`), ขยายหัวข้ออาการเสีย (`xl`), แสดงแถวรายละเอียด `สถานะ` / `แจ้งเมื่อ` / `อัปเดตล่าสุด` และใช้กล่องสรุปโทนโปร่งเรียบพร้อมจุดสถานะสีแดง
+- **ผลการทดสอบ:** `go vet ./...` และ `go test -count=1 ./...` ผ่าน 100%
