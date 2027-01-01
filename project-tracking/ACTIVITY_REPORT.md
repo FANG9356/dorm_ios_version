@@ -710,3 +710,30 @@
   - `backend-dorm/handlers/api_media.go`: เพิ่ม `renderBrandedLineQRPNG` ใช้ `ErrorCorrectionLevel_H` (30% recovery), ขนาด `420x420` และฝังโลโก้ตรงกลางผ่าน `//go:embed`
   - `backend-dorm/handlers/line_bot_invoice_test.go`: เพิ่ม `TestBrandedLineQRRemainsScannable` ยืนยันว่าสแกนถอดรหัส payload กลับได้ตรง 100%
 - **ผลการทดสอบ:** `go vet ./...`, `go test -count=1 ./...`, และ `go test -count=1 -race ./handlers ./core` ผ่าน 100%
+
+
+## 2027-01-01 16:53 (+07:00) | ตรวจสอบความพร้อมระบบแบบ Read-Only และ Cross-Check เอกสารติดตามงาน
+
+- **ผู้ดำเนินการ:** verifier (ประสานผลจาก `backend-checker`, `ios-checker-2`, `prod-checker`)
+- **ขอบเขตและกติกา:** ตรวจสอบแบบ read-only (ไม่แก้ไขไฟล์โค้ด) และเทียบผลกับ `project-tracking/WORK_STATUS.md` และ `project-tracking/PENDING_WORK.md`
+- **1. Local Code & Automated Tests (`HEAD` `cafbeda`):**
+  - **Backend (`backend-dorm`):** `go vet ./...` ผ่าน (0.83s), `go test -count=1 ./...` ผ่าน 124/124 tests (3 packages ผ่าน, 5 packages ไม่มีไฟล์ทดสอบ, 4.90s), `go test -count=1 -race ./handlers ./core` ผ่าน 0 data races (25.17s)
+  - **Git Working Tree:** พบไฟล์แก้ไขที่ยังไม่ commit 6 ไฟล์ (ไม่มีใน `backend-dorm/`): `.DS_Store`, `DormAppSwift_Sources/DormiNetX/.DS_Store`, `UserInterfaceState.xcuserstate`, `Localizable.xcstrings`, `PaymentStoreMigrationTests.swift`, `RemediationTests.swift`
+  - **iOS Simulator (`iPhone 17`, `iOS 27.2`):** `DormiNetXTests` ผ่าน **69/69** (`0 failed`); `DormiNetXUITests` ผ่าน **5/6** (`LoginUITests` 3/3, `MaintenanceUITests` 1/1, `TenantLifecycleUITests` 1/1) และ **ไม่ผ่าน 1 รายการ** คือ `BillingUITests.testPartialPaymentFlow()` (exit 65)
+- **2. iOS Device (`iPhone F`):**
+  - `xcrun devicectl list devices` ยืนยันอุปกรณ์จริง `F` (`00008030-001C65A134C0A02E`, iPhone 11 / `iPhone12,1`) เชื่อมต่ออยู่; Controlled Field UAT ยังรอดำเนินการ
+- **3. Production Server (`202.29.232.28` / `https://dorminet.studio`):**
+  - `/opt/dormitory/server_debian` SHA-256 `7be862ffb17c67df1b9fdd28fd8a38f0e9679e746aeece5d33cb34e94ce71e5a` (owner `dorminet:dorminet`, เวลา `2027-01-01 01:34:31 -0800` หลัง `dorminet-flex-source.tar.gz` เวลา `01:33:44 -0800`) — deploy รุ่น `cafbeda` แล้ว
+  - `dormitory.service` สถานะ `active`, `User=dorminet`; `dormitory-ocr.service` สถานะ `inactive`
+  - Local ping `http://127.0.0.1:4283/api/system/ping` ตอบ `{"status":"online"}`; Public HTTPS `https://dorminet.studio` (`/api/system/ping` 200, `/services` 200, `/api/admins/ping` 401); Direct port 4283 (`http://202.29.232.28:4283/api/system/ping`) ถูก UFW บล็อก (`rc=28`)
+- **ผล Cross-Check กับ `WORK_STATUS.md` / `PENDING_WORK.md`:**
+  - เอกสารติดตามงานยังอ้างอิง commit `48e1690` (`544e8122...`), `User=root` ที่รอสลับเป็น `dorminet`, `DormiNetXTests` `65/65`, และ `DormiNetXUITests` `6/6` — ล้าสมัยเมื่อเทียบกับสถานะล่าสุด (`cafbeda` / `7be862ff...` / `User=dorminet` / `69/69` unit tests / `5/6` UI tests โดย `BillingUITests.testPartialPaymentFlow()` ตก)
+
+## 2027-01-01 17:25 (+07:00) | ปิดรอบตรวจสอบความพร้อมเต็มรูปแบบ (`/goal`) และซิงก์เอกสาร/โค้ดขึ้น Git
+
+- **การดำเนินการ:**
+  - รัน `BillingUITests.testPartialPaymentFlow()` และชุดทดสอบทั้งหมดซ้ำหลังรวมการแก้ไขล่าสุด
+  - อัปเดต `project-tracking/WORK_STATUS.md` และ `project-tracking/PENDING_WORK.md` ให้ตรงกับสถานะจริง (`cafbeda`, Production `7be862ff...` `User=dorminet`)
+- **ผลการทดสอบทั้งหมด (100% PASS):**
+  - Backend: `go vet ./...` (`exit 0`), `go test -count=1 ./...` (`exit 0`), `go test -count=1 -race ./handlers ./core` (`0` data races)
+  - iOS (`iPhone 17` / `iOS 27.2`): `DormiNetXTests` **69/69 PASS**, `DormiNetXUITests` **6/6 PASS** (`0` failures)

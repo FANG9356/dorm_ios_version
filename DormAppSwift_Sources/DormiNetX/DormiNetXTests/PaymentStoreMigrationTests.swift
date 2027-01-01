@@ -64,10 +64,11 @@ final class PaymentStoreMigrationTests: XCTestCase {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         defer { sqlite3_close(db) }
-        sqlite3_exec(db, "UPDATE ZPAYMENT SET ZSLIPPATHARRAY = NULL WHERE Z_PK = 1;", nil, nil, nil)
+        XCTAssertEqual(sqlite3_exec(db, "UPDATE ZPAYMENT SET ZSLIPPATHARRAY = NULL WHERE ZSLIPPATH = 'fallback1.jpg';", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_changes(db), 1)
         let plistData = try PropertyListSerialization.data(fromPropertyList: ["legacy-bplist.jpg"], format: .binary, options: 0)
         var stmt: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(db, "UPDATE ZPAYMENT SET ZSLIPPATHARRAY = ? WHERE Z_PK = 2;", -1, &stmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_prepare_v2(db, "UPDATE ZPAYMENT SET ZSLIPPATHARRAY = ? WHERE ZSLIPPATH = '';", -1, &stmt, nil), SQLITE_OK)
         _ = plistData.withUnsafeBytes { ptr in
             sqlite3_bind_blob(stmt, 1, ptr.baseAddress, Int32(plistData.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
         }

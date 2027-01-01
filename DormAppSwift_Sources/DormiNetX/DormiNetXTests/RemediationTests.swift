@@ -43,7 +43,7 @@ final class RemediationTests: XCTestCase {
     }
 
     // MARK: - IOS-CRIT-03
-    func testInvoiceGeneratorBuildsPendingInvoicesWithAccurateDepositAndRent() {
+    func testInvoiceGeneratorBuildsPendingInvoicesWithAccurateDepositAndRent() throws {
         let roomType = RoomType(name: "Standard", price: 3500)
 
         let bookedUser = DormUser(firstName: "A", lastName: "B")
@@ -86,7 +86,9 @@ final class RemediationTests: XCTestCase {
         XCTAssertEqual(nextMonthInvoice.amount, 3500)
         XCTAssertEqual(nextMonthInvoice.dueDate, BillingCycle.dueDateKey(month: "2026-11", moveInDate: "2026-10-15"))
 
+        let guestContainer = try AccountScopedStore.makeGuestContainer()
         let flatFeeType = RoomType(name: "Flat", price: 3000)
+        guestContainer.mainContext.insert(flatFeeType)
         flatFeeType.waterFee = 150
         flatFeeType.electricFee = 500
         flatFeeType.commonFee = 200
