@@ -1127,6 +1127,9 @@ struct TenantFormSheet: View {
                                 }
                                 installmentWasEdited = false
                                 applySuggestedInstallmentIfNeeded()
+                            } else {
+                                installmentMonths = ""
+                                installmentAmount = ""
                             }
                         }
                     } label: {
@@ -1634,10 +1637,12 @@ struct TenantFormSheet: View {
                 modelContext.insert(payment)
             }
 
+            let phaseDeposit = phase == 1 ? min(user.deposit, installmentAmount) : 0
             payment.userId = userID
             payment.roomNumber = user.roomNumber
             payment.month = dueMonth
-            payment.rentFee = installmentAmount
+            payment.depositFee = phaseDeposit
+            payment.rentFee = roundedMoney(max(0, installmentAmount - phaseDeposit))
             payment.waterFee = 0
             payment.electricFee = 0
             payment.commonFee = 0
@@ -1651,6 +1656,7 @@ struct TenantFormSheet: View {
             payment.installmentPhase = phase
             payment.paymentStatus = phase == 1 ? firstInstallmentStatus(for: user, amount: installmentAmount) : "pending"
             payment.paidAmount = payment.paymentStatus == "paid" ? installmentAmount : 0
+            payment.paymentDate = payment.paymentStatus == "paid" ? AppDate.dateKey(from: Date()) : ""
             payment.dueDate = dateKey(for: dueDate)
             payment.lastUpdated = Date()
             payment.isDirty = true

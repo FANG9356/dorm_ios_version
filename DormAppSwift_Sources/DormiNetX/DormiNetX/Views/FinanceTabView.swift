@@ -25,7 +25,7 @@ struct FinanceTabView: View {
     private let statuses = ["ทั้งหมด", "ชำระแล้ว", "รอชำระ", "ชำระบางส่วน"]
     private var payments: [Payment] { allPayments.filter { !$0.isDeletedLocally } }
     private var rooms: [Room] { allRooms.filter { !$0.isDeletedLocally } }
-    private var activeRoomTypes: [RoomType] { roomTypes.filter { !$0.isDeletedLocally } }
+    private var activeRoomTypes: [RoomType] { roomTypes.filter { !$0.isLocallyDeleted } }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1247,12 +1247,14 @@ private struct PaymentReceiptView: View {
                     if canPerformLedgerAction && payment.paymentStatus != "voided" && payment.paymentStatus != "refunded" {
                         Menu {
                             if payment.paymentStatus != "paid" {
-                                Button(role: .destructive) {
-                                    ledgerActionType = "void"
-                                    ledgerReason = ""
-                                    showingLedgerAlert = true
-                                } label: {
-                                    Label("ยกเลิกบิล", systemImage: "xmark.bin")
+                                if !(payment.paymentStatus == "partial" && (payment.paidAmount ?? 0) > 0) {
+                                    Button(role: .destructive) {
+                                        ledgerActionType = "void"
+                                        ledgerReason = ""
+                                        showingLedgerAlert = true
+                                    } label: {
+                                        Label("ยกเลิกบิล", systemImage: "xmark.bin")
+                                    }
                                 }
                                 
                                 Button {
@@ -1263,7 +1265,8 @@ private struct PaymentReceiptView: View {
                                 } label: {
                                     Label("ปรับปรุงยอด", systemImage: "pencil.and.list.clipboard")
                                 }
-                            } else {
+                            }
+                            if payment.paymentStatus == "paid" || (payment.paymentStatus == "partial" && (payment.paidAmount ?? 0) > 0) {
                                 Button(role: .destructive) {
                                     ledgerActionType = "refund"
                                     ledgerReason = ""
@@ -1368,6 +1371,7 @@ private struct PaymentReceiptView: View {
                 case "refund":
                     msg = try await APIService.shared.refundPayment(serverId: payment.serverId, externalId: payment.id, reason: trimmedReason)
                     payment.paymentStatus = "refunded"
+                    payment.paidAmount = 0
                 case "adjust":
                     let rawAmt = Double(ledgerAmount.trimmingCharacters(in: .whitespacesAndNewlines)) ?? payment.amount
                     let newAmt = PaymentAmounts.sum([rawAmt])

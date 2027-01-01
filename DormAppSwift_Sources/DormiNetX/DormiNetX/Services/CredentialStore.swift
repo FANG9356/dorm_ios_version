@@ -124,6 +124,29 @@ final class CredentialStore: ObservableObject {
         } catch { errorMessage = error.localizedDescription; throw error }
     }
 
+    func invalidateSavedAccountToken(matching token: String?) {
+        guard let token, !token.isEmpty else { return }
+        struct StoredSavedAccount: Codable {
+            let name: String
+            let email: String
+            var token: String?
+            var role: String?
+            var adminID: Int?
+        }
+        guard let data = try? savedAccountsData(),
+              var accounts = try? JSONDecoder().decode([StoredSavedAccount].self, from: data) else {
+            return
+        }
+        var changed = false
+        for index in accounts.indices where accounts[index].token == token {
+            accounts[index].token = nil
+            changed = true
+        }
+        if changed, let encoded = try? JSONEncoder().encode(accounts) {
+            try? setSavedAccountsData(encoded)
+        }
+    }
+
     func verifyPasscode(_ candidate: String, now: Date = Date()) throws -> Bool {
         guard let stored = try secure.read("securityPasscode"), !stored.isEmpty else { throw CredentialError.missingPasscode }
         var attempts = try secure.read("passcodeAttempts").map { try JSONDecoder().decode(PasscodeAttempts.self, from: $0) } ?? PasscodeAttempts()

@@ -703,11 +703,16 @@ class APIService {
         guard authToken != nil || UserDefaults.standard.bool(forKey: "isLoggedIn") else {
             return
         }
+        let rejectedToken = authToken
         authToken = nil
         currentEmail = nil
         userRole = nil
         UserDefaults.standard.removeObject(forKey: "adminID")
         UserDefaults.standard.set(false, forKey: "isLoggedIn")
+        if !UITestHarness.isUITesting {
+            CredentialStore.shared.invalidateSavedAccountToken(matching: rejectedToken)
+            CredentialStore.shared.errorMessage = CredentialError.expiredSession.localizedDescription
+        }
     }
 
     private func performGetRequest(path: String) async throws -> Data {
@@ -828,6 +833,28 @@ class APIService {
         let fileURL = docsDir.appendingPathComponent("profile_\(adminID).jpg")
         do {
             try imageData.write(to: fileURL)
+            // Also upload to backend when authenticated so profile photo syncs across devices
+            if let token = authToken, !token.isEmpty,
+               let url = URL(string: "\(baseURL)/admins/profile-image?id=\(adminID)") {
+                let boundary = "Boundary-\(UUID().uuidString)"
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+                var body = Data()
+                body.append("--\(boundary)\r\n".data(using: .utf8)!)
+                body.append("Content-Disposition: form-data; name=\"profile_image\"; filename=\"profile_\(adminID).jpg\"\r\n".data(using: .utf8)!)
+                body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+                body.append(imageData)
+                body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+                request.httpBody = body
+
+                if let (_, response) = try? await performDataRequest(request),
+                   !(200...299).contains(response.statusCode) {
+                    print("Remote profile image upload returned status \(response.statusCode)")
+                }
+            }
             // Update token to refresh image across the app
             DispatchQueue.main.async {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "profileImageUpdateToken")

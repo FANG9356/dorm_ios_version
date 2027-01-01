@@ -154,7 +154,8 @@ func SetupUserRoutes(masterDB *sql.DB) {
 					}
 				}
 
-				res, err := db.Exec("INSERT INTO users (prefix, first_name, last_name, full_name, room_number, status, national_id, phone, address, move_in_date, contract_end_date, deposit, booking_status, payment_method, indefinite_contract, booking_slips, additional_appliances, additional_appliance_fee, additional_details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", u.Prefix, u.FirstName, u.LastName, fullName, u.RoomNumber, u.Status, u.NationalID, u.Phone, u.Address, u.MoveInDate, u.ContractEndDate, u.Deposit, u.BookingStatus, u.PaymentMethod, u.IndefiniteContract, slipsJSON, u.AdditionalAppliances, u.AdditionalApplianceFee, u.AdditionalDetails)
+				externalID := newLineSnapshotUUID()
+				res, err := db.Exec("INSERT INTO users (prefix, first_name, last_name, full_name, room_number, status, national_id, phone, address, move_in_date, contract_end_date, deposit, booking_status, payment_method, indefinite_contract, booking_slips, additional_appliances, additional_appliance_fee, additional_details, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", u.Prefix, u.FirstName, u.LastName, fullName, u.RoomNumber, u.Status, u.NationalID, u.Phone, u.Address, u.MoveInDate, u.ContractEndDate, u.Deposit, u.BookingStatus, u.PaymentMethod, u.IndefiniteContract, slipsJSON, u.AdditionalAppliances, u.AdditionalApplianceFee, u.AdditionalDetails, externalID)
 				if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
 					http.Error(w, "ห้องพักนี้มีผู้เช่าหรือถูกจองแล้ว ไม่สามารถเพิ่มผู้เช่าซ้ำได้", http.StatusConflict)
 					return

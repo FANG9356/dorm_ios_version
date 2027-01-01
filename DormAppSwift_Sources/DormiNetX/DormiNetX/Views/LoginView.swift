@@ -489,6 +489,23 @@ struct LoginView: View {
                 }
             }
         }
+        .onChange(of: isLoggedIn) { _, loggedIn in
+            if !loggedIn {
+                loadSavedAccounts()
+                if !isScreenReady {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        isScreenReady = true
+                    }
+                }
+            }
+        }
+        .onChange(of: credentials.token) { _, newToken in
+            if (newToken ?? "").isEmpty && !isScreenReady {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    isScreenReady = true
+                }
+            }
+        }
         .animation(.easeInOut(duration: 0.8), value: colorScheme)
         .sheet(isPresented: $showingPasswordReset, onDismiss: {
             if passwordResetCompleted {
@@ -817,6 +834,12 @@ struct LoginView: View {
             saveAccount()
         }
 
+        guard !(credentials.token ?? "").isEmpty else {
+            isScreenReady = true
+            showError(CredentialError.expiredSession.localizedDescription)
+            return
+        }
+
         withAnimation(.easeOut(duration: 0.25)) {
             isScreenReady = false
         }
@@ -824,6 +847,15 @@ struct LoginView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             withAnimation(.easeInOut(duration: 0.8)) {
                 isLoggedIn = true
+            }
+            // Failsafe: if the session is rejected (e.g. 401) during the transition
+            // and LoginView stays mounted, never leave the screen blank at opacity 0.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+                if !isLoggedIn || (credentials.token ?? "").isEmpty {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        isScreenReady = true
+                    }
+                }
             }
         }
     }

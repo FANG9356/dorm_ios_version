@@ -500,7 +500,7 @@ class SyncManager: ObservableObject {
             if maints.contains(where: { $0.isDirty || $0.isDeletedLocally }) { return true }
             
             let types = try context.fetch(FetchDescriptor<RoomType>())
-            if types.contains(where: { $0.isDirty || $0.isDeletedLocally }) { return true }
+            if types.contains(where: { $0.isDirty || $0.isLocallyDeleted }) { return true }
             
             return false
         } catch { 
@@ -597,7 +597,7 @@ class SyncManager: ObservableObject {
             maintenance: try modelContext.fetch(FetchDescriptor<Maintenance>()).filter { !$0.isDeletedLocally }.map {
                 MaintenanceSnapshot(id: $0.id, serverId: $0.serverId, roomNumber: $0.roomNumber, issue: $0.issue, status: $0.status, cost: $0.cost, reportedAt: $0.reportedAt, resolvedAt: $0.resolvedAt, paymentMethod: $0.paymentMethod, slipPath: $0.slipPath, issueImage: $0.issueImage, quoteApprovedAt: $0.quoteApprovedAt, lastUpdated: $0.lastUpdated)
             },
-            roomTypes: try modelContext.fetch(FetchDescriptor<RoomType>()).filter { !$0.isDeletedLocally }.map {
+            roomTypes: try modelContext.fetch(FetchDescriptor<RoomType>()).filter { !$0.isLocallyDeleted }.map {
                 RoomTypeSnapshot(id: $0.id, serverId: $0.serverId, name: $0.name, price: $0.price, waterFee: $0.waterFee, electricFee: $0.electricFee, commonFee: $0.commonFee, lateFee: $0.lateFee, lastUpdated: $0.lastUpdated)
             },
             logs: try modelContext.fetch(FetchDescriptor<LocalSystemLog>()).map {
@@ -787,7 +787,7 @@ class SyncManager: ObservableObject {
         let dirtyTransactions = (try modelContext.fetch(FetchDescriptor<PaymentTransaction>())).filter { $0.isDirty }
         let dirtyReceipts = (try modelContext.fetch(FetchDescriptor<FinancialReceipt>())).filter { $0.isDirty }
         let dirtyMaintenance = (try modelContext.fetch(FetchDescriptor<Maintenance>())).filter { $0.isDirty || $0.isDeletedLocally }
-        let dirtyRoomTypes = (try modelContext.fetch(FetchDescriptor<RoomType>())).filter { $0.isDirty || $0.isDeletedLocally }
+        let dirtyRoomTypes = (try modelContext.fetch(FetchDescriptor<RoomType>())).filter { $0.isDirty || $0.isLocallyDeleted }
 
         let remoteMaintenance = Dictionary(remote.maintenance.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         let mergeableDirtyMaintenance = dirtyMaintenance.filter { item in
@@ -845,8 +845,8 @@ class SyncManager: ObservableObject {
                                             changed: Set(mergeableDirtyMaintenance.filter { !$0.isDeletedLocally }.map(\.id)),
                                             deleted: Set(dirtyMaintenance.filter(\.isDeletedLocally).map(\.id)))
         merged.roomTypes = mergeSnapshots(remote: remote.roomTypes, local: local.roomTypes,
-                                          changed: Set(dirtyRoomTypes.filter { !$0.isDeletedLocally }.map(\.id)),
-                                          deleted: Set(dirtyRoomTypes.filter(\.isDeletedLocally).map(\.id)))
+                                          changed: Set(dirtyRoomTypes.filter { !$0.isLocallyDeleted }.map(\.id)),
+                                          deleted: Set(dirtyRoomTypes.filter(\.isLocallyDeleted).map(\.id)))
         merged.logs = mergeSnapshotLogs(remote: remote.logs, local: local.logs)
         merged.snapshotID = UUID().uuidString
         merged.version = remoteVersion + 1
@@ -1114,7 +1114,7 @@ class SyncManager: ObservableObject {
             if item.isDeletedLocally { modelContext.delete(item) } else { item.isDirty = false }
         }
         for item in try modelContext.fetch(FetchDescriptor<RoomType>()) {
-            if item.isDeletedLocally { modelContext.delete(item) } else { item.isDirty = false }
+            if item.isLocallyDeleted { modelContext.delete(item) } else { item.isDirty = false }
         }
         try modelContext.save()
         checkpoint.pending = false

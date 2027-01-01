@@ -611,6 +611,7 @@ struct EditAdminSheet: View {
                     if !newPassword.isEmpty {
                         // Log out automatically if they changed their own password
                         let tokenToRevoke = APIService.shared.authToken
+                        CredentialStore.shared.invalidateSavedAccountToken(matching: tokenToRevoke)
                         try? CredentialStore.shared.setToken(nil)
                         APIService.shared.currentEmail = nil
                         APIService.shared.userRole = nil

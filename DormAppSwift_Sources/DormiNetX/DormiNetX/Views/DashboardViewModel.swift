@@ -206,8 +206,13 @@ class DashboardViewModel: ObservableObject {
             pending_bills: pending.count
         )
         pendingUsers = activeUsers.filter { user in
-            !currentPayments.contains { payment in
-                payment.userId == stableLocalUserID(for: user) && payment.paymentStatus == "paid"
+            let uid = stableLocalUserID(for: user)
+            let room = user.roomNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+            return activeCurrentPayments.contains { payment in
+                let matchesUser = payment.userId > 0
+                    ? payment.userId == uid
+                    : payment.roomNumber.trimmingCharacters(in: .whitespacesAndNewlines) == room
+                return matchesUser && payment.paymentStatus != "paid"
             }
         }.map { user in
             APIUser(id: stableLocalUserID(for: user), prefix: user.prefix, first_name: user.firstName, last_name: user.lastName, room_number: user.roomNumber, status: user.status, phone: user.phone, move_in_date: user.moveInDate, booking_end_date: user.bookingEndDate, payment_method: user.paymentMethod, payment_channel: user.paymentChannel, installment_months: user.installmentMonths, installment_amount: user.installmentAmount, booking_slips: user.bookingSlips)

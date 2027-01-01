@@ -538,8 +538,8 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 				http.Error(w, "Payment not found", http.StatusNotFound)
 				return
 			}
-			if status == "paid" {
-				http.Error(w, "Cannot delete paid bill; use /api/payments/void or /api/payments/refund", http.StatusBadRequest)
+			if status == "paid" || status == "partial" {
+				http.Error(w, "Cannot delete paid or partial bill; use /api/payments/void or /api/payments/refund", http.StatusBadRequest)
 				return
 			}
 
@@ -706,7 +706,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		resolvedPaymentID, currentStatus, currentAmount, _, err := resolvePaymentForLedger(tx, payload.PaymentID, payload.ExternalID)
+		resolvedPaymentID, currentStatus, currentAmount, currentPaidAmount, err := resolvePaymentForLedger(tx, payload.PaymentID, payload.ExternalID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Payment not found", http.StatusNotFound)
@@ -716,6 +716,11 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 		if currentStatus == "voided" {
 			tx.Rollback()
 			http.Error(w, "Payment already voided", http.StatusBadRequest)
+			return
+		}
+		if currentStatus == "paid" || (currentStatus == "partial" && currentPaidAmount > 0) {
+			tx.Rollback()
+			http.Error(w, "Cannot void paid or partial bill with collected payments; use /api/payments/refund", http.StatusBadRequest)
 			return
 		}
 
@@ -800,9 +805,9 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		if currentStatus != "paid" {
+		if currentStatus != "paid" && currentStatus != "partial" {
 			tx.Rollback()
-			http.Error(w, "Only paid bills can be refunded", http.StatusBadRequest)
+			http.Error(w, "Only paid or partial bills can be refunded", http.StatusBadRequest)
 			return
 		}
 

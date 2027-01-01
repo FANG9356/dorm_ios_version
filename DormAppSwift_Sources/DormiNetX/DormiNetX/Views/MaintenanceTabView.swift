@@ -543,6 +543,10 @@ private struct MaintenanceEditor: View {
                             Label("เลือก “รออนุมัติค่าใช้จ่าย” เพื่อส่งใบเสนอราคาไปยัง LINE", systemImage: "checkmark.message")
                                 .font(.custom("SukhumvitSet-Text", size: 11))
                                 .foregroundStyle(.secondary)
+                        } else if hasCost {
+                            Label("กรุณาระบุจำนวนเงินมากกว่า 0 บาท ก่อนส่งขออนุมัติค่าใช้จ่าย", systemImage: "exclamationmark.triangle")
+                                .font(.custom("SukhumvitSet-Text", size: 11))
+                                .foregroundStyle(.orange)
                         }
 
                         if !canEditCost {
@@ -606,6 +610,7 @@ private struct MaintenanceEditor: View {
                     Button("บันทึก") {
                         let parsedCost = Double(cost) ?? 0
                         guard MaintenanceWorkflow.canTransition(from: originalStatus, to: status, hasCost: hasCost) else { return }
+                        guard !(status == "รออนุมัติค่าใช้จ่าย" && parsedCost <= 0) else { return }
                         let item = Maintenance(roomNumber: clean(roomNumber), issue: clean(issue))
                         item.status = status
                         item.cost = parsedCost
@@ -627,6 +632,7 @@ private struct MaintenanceEditor: View {
                     .disabled(
                         clean(roomNumber).isEmpty ||
                         clean(issue).isEmpty ||
+                        (status == "รออนุมัติค่าใช้จ่าย" && (Double(cost) ?? 0) <= 0) ||
                         !MaintenanceWorkflow.canTransition(from: originalStatus, to: status, hasCost: hasCost)
                     )
                 }

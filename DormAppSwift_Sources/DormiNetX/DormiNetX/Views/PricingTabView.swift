@@ -18,7 +18,7 @@ struct PricingTabView: View {
     @State private var validationError: String?
 
     private var roomTypes: [RoomType] {
-        allRoomTypes.filter { !$0.isDeletedLocally }
+        allRoomTypes.filter { !$0.isLocallyDeleted }
     }
 
     private var rooms: [Room] {
@@ -133,6 +133,7 @@ struct PricingTabView: View {
         }
         .sheet(item: $editingRoom) { room in
             PricingRoomEditor(room: room, roomTypes: roomTypes) { roomNumber, roomType in
+                let oldRoomNumber = clean(room.roomNumber)
                 let normalized = clean(roomNumber)
                 if rooms.contains(where: { $0.id != room.id && clean($0.roomNumber).caseInsensitiveCompare(normalized) == .orderedSame }) {
                     validationError = "มีเลขห้อง \(normalized) อยู่ในระบบแล้ว"
@@ -142,6 +143,28 @@ struct PricingTabView: View {
                 room.roomType = roomType
                 room.isDirty = true
                 room.lastUpdated = Date()
+                if oldRoomNumber.caseInsensitiveCompare(normalized) != .orderedSame {
+                    let now = Date()
+                    for user in users where clean(user.roomNumber).caseInsensitiveCompare(oldRoomNumber) == .orderedSame {
+                        user.roomNumber = normalized
+                        user.isDirty = true
+                        user.lastUpdated = now
+                    }
+                    if let payments = try? modelContext.fetch(FetchDescriptor<Payment>()) {
+                        for payment in payments where clean(payment.roomNumber).caseInsensitiveCompare(oldRoomNumber) == .orderedSame {
+                            payment.roomNumber = normalized
+                            payment.isDirty = true
+                            payment.lastUpdated = now
+                        }
+                    }
+                    if let maintenances = try? modelContext.fetch(FetchDescriptor<Maintenance>()) {
+                        for maintenance in maintenances where clean(maintenance.roomNumber).caseInsensitiveCompare(oldRoomNumber) == .orderedSame {
+                            maintenance.roomNumber = normalized
+                            maintenance.isDirty = true
+                            maintenance.lastUpdated = now
+                        }
+                    }
+                }
                 modelContext.insert(LocalSystemLog(action: "แก้ไขเลขห้อง", details: "ห้อง \(room.roomNumber) ประเภท \(room.roomType)"))
                 saveAndPush()
             }
@@ -221,6 +244,22 @@ struct PricingTabView: View {
                                 Spacer()
                                 Text(roomType.price.formatted(.number.precision(.fractionLength(0))) + " ฿")
                                     .font(.custom("SukhumvitSet-Bold", size: 16)).foregroundStyle(.indigo)
+                                Menu {
+                                    Button {
+                                        editingRoomType = roomType
+                                    } label: {
+                                        Label("แก้ไข", systemImage: "pencil")
+                                    }
+                                    Button(role: .destructive) {
+                                        roomTypeToDelete = roomType
+                                    } label: {
+                                        Label("ลบ", systemImage: "trash")
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             Text("น้ำ \(roomType.waterFee.formatted(.number.precision(.fractionLength(0)))) ฿  •  ไฟ \(roomType.electricFee.formatted(.number.precision(.fractionLength(0)))) ฿  •  ส่วนกลาง \(roomType.commonFee.formatted(.number.precision(.fractionLength(0)))) ฿")
                                 .font(.custom("SukhumvitSet-Text", size: 11)).foregroundStyle(.secondary)
@@ -402,6 +441,21 @@ private struct PricingRoomRow: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(Capsule().fill(.ultraThinMaterial))
+
+                if tenant == nil {
+                    Menu {
+                        Button(action: onEdit) {
+                            Label("แก้ไข", systemImage: "pencil")
+                        }
+                        Button(role: .destructive, action: onDelete) {
+                            Label("ลบ", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 18))
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .contextMenu {

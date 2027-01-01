@@ -407,6 +407,9 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 		if tenant.Status == "กำลังพักอาศัย" || tenant.Status == "จอง" {
 			_, _ = tx.Exec(`UPDATE users SET status = 'ย้ายออกแล้ว' WHERE room_number = ? AND external_id != ? AND status IN ('กำลังพักอาศัย', 'จอง')`,
 				tenant.RoomNumber, tenant.ID)
+		} else if tenant.Status == "ย้ายออกแล้ว" && master != nil {
+			_, _ = master.Exec(`UPDATE line_links SET status = 'unlinked', updated_at = ? WHERE account_id = ? AND tenant_id = ? AND status = 'linked'`,
+				canonicalUTCTimestamp(), accountID, tenant.ID)
 		}
 		fullName := strings.TrimSpace(tenant.Prefix + tenant.FirstName + " " + tenant.LastName)
 		bookingSlips, _ := json.Marshal(tenant.BookingSlips)
@@ -455,6 +458,10 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 	for _, id := range staleTenantIDs {
 		if _, err := tx.Exec(`UPDATE users SET status = 'ย้ายออกแล้ว', line_user_id = '', bot_state = 'none' WHERE external_id = ?`, id); err != nil {
 			return err
+		}
+		if master != nil {
+			_, _ = master.Exec(`UPDATE line_links SET status = 'unlinked', updated_at = ? WHERE account_id = ? AND tenant_id = ? AND status = 'linked'`,
+				canonicalUTCTimestamp(), accountID, id)
 		}
 	}
 
@@ -930,7 +937,7 @@ func ensureMaintenanceExternalIDs(db *sql.DB) error {
 func mergeTenantOperationalState(db *sql.DB, payload map[string]interface{}) (bool, error) {
 	changed := false
 	paymentObjects := snapshotObjectsByID(payload["payments"])
-	rows, err := db.Query(`SELECT external_id, COALESCE(payment_date, ''), COALESCE(method, ''),
+	rows, err := db.Query(`SELECT external_id, COALESCE(amount, 0), COALESCE(payment_date, ''), COALESCE(method, ''),
 		COALESCE(slip_path, ''), COALESCE(payment_status, 'pending'), COALESCE(slip_path_array, '[]'),
 		COALESCE(paid_amount, 0), COALESCE(last_updated, '')
 		FROM payments WHERE COALESCE(external_id, '') != ''`)
@@ -939,8 +946,8 @@ func mergeTenantOperationalState(db *sql.DB, payload map[string]interface{}) (bo
 	}
 	for rows.Next() {
 		var id, paymentDate, method, slipPath, status, slipJSON, lastUpdated string
-		var paidAmount float64
-		if err := rows.Scan(&id, &paymentDate, &method, &slipPath, &status, &slipJSON, &paidAmount, &lastUpdated); err != nil {
+		var amount, paidAmount float64
+		if err := rows.Scan(&id, &amount, &paymentDate, &method, &slipPath, &status, &slipJSON, &paidAmount, &lastUpdated); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -960,6 +967,7 @@ func mergeTenantOperationalState(db *sql.DB, payload map[string]interface{}) (bo
 		if json.Unmarshal([]byte(slipJSON), &slips) != nil || slips == nil {
 			slips = []interface{}{}
 		}
+		changed = setSnapshotField(item, "amount", amount) || changed
 		changed = setSnapshotField(item, "paymentDate", paymentDate) || changed
 		changed = setSnapshotField(item, "method", method) || changed
 		changed = setSnapshotField(item, "slipPath", slipPath) || changed
@@ -979,6 +987,7 @@ func mergeTenantOperationalState(db *sql.DB, payload map[string]interface{}) (bo
 	maintenance, deduplicated := normalizeMaintenancePayload(payload["maintenance"])
 	changed = deduplicated || changed
 	maintenanceObjects := snapshotObjectsByID(maintenance)
+	seenMaintenanceIDs := map[string]bool{}
 	rows, err = db.Query(`SELECT id, external_id, room_number, issue, status, COALESCE(cost, 0),
 		COALESCE(reported_at, ''), COALESCE(resolved_at, ''), COALESCE(payment_method, ''),
 		COALESCE(slip_path, ''), COALESCE(issue_image, ''), COALESCE(quote_approved_at, ''), COALESCE(last_updated, '')
@@ -996,6 +1005,7 @@ func mergeTenantOperationalState(db *sql.DB, payload map[string]interface{}) (bo
 			return false, err
 		}
 		id = strings.ToLower(strings.TrimSpace(id))
+		seenMaintenanceIDs[id] = true
 		item := maintenanceObjects[id]
 		if item != nil {
 			existingUpdated, _ := item["lastUpdated"].(string)
@@ -1022,6 +1032,22 @@ func mergeTenantOperationalState(db *sql.DB, payload map[string]interface{}) (bo
 		return false, err
 	}
 	rows.Close()
+	if len(maintenance) > 0 {
+		pruned := make([]interface{}, 0, len(maintenance))
+		for _, raw := range maintenance {
+			item, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			id := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", item["id"])))
+			if id != "" && id != "<nil>" && !seenMaintenanceIDs[id] {
+				changed = true
+				continue
+			}
+			pruned = append(pruned, raw)
+		}
+		maintenance = pruned
+	}
 	payload["maintenance"] = maintenance
 	return changed, nil
 }

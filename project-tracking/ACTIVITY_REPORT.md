@@ -506,3 +506,120 @@
   - `project-tracking/PENDING_WORK.md`: ย้ายงานที่ปิดแล้วทั้งหมดไปหัวข้อปิดแล้วในรอบนี้ เหลือเฉพาะรายการ Follow-up จริง (`User=dorminet` + `.env` flags, Swap/Minecraft, Xcode signing/Field UAT, Secret rotation, restore drill)
   - `docs/DEVELOPMENT_OPERATIONS_RUNBOOK.md`, `docs/RESET_TEST_ENVIRONMENT_GUIDE.md`, `docs/TECHNOLOGY_STACK_AND_DECISIONS.md`, และ `scripts/generate_architecture_diagrams.py`: อัปเดต path จาก `/Volumes/FangB/...` เป็น `/Users/fang/dorm_project`
 - **การตรวจสอบ:** ตรวจ `git status --short` และ `grep` หา path เก่าคงค้างในเอกสารหลัก
+
+## 2027-01-01 13:04 (+07:00) | ตรวจสอบสาเหตุที่ Xcode Build ลงเครื่องจริงไม่ได้ (Read-Only Diagnosis)
+
+- **คำขอ:** ตรวจสอบว่าทำไมโปรเจกต์ `DormiNetX` ถึง build ลง iPhone จริง (`F`, `00008030-001C65A134C0A02E`) ไม่ได้
+- **การดำเนินการ (Read-Only):** ตรวจ `DormiNetX/DormiNetX.entitlements`, `security find-identity`, `xcrun devicectl list devices`, และรัน `xcodebuild -destination id=00008030-001C65A134C0A02E -allowProvisioningUpdates build`
+- **สาเหตุที่พบ (Root Cause):**
+  - `Personal development teams, including "F N", do not support the Push Notifications capability.`
+  - เกิดจากไฟล์ `DormAppSwift_Sources/DormiNetX/DormiNetX/DormiNetX.entitlements` (ที่ถูกเพิ่มใน Commit `48e1690` / `IOS-MED-02`) มีคีย์ `aps-environment = development` ทำให้ Apple Provisioning Portal ปฏิเสธการสร้าง Provisioning Profile ให้บัญชี Personal Team (Free Apple ID)
+- **สถานะไฟล์โค้ด:** ยังไม่มีการแก้ไขโค้ด (รอการยืนยันจากผู้ใช้ว่าจะถอด `aps-environment` ออกเพื่อ build ด้วย Personal Team หรือสลับไปใช้ Paid Apple Developer Team)
+
+## 2027-01-01 13:07 (+07:00) | แก้ปัญหา Xcode Build ลงเครื่องจริง (ถอด `aps-environment` Entitlement)
+
+- **คำขอ:** เอาสิทธิ์ Push Notifications (`aps-environment`) ของแอปออกเพราะไม่ได้ใช้งาน โดยคงหน้า UI ตั้งค่าแจ้งเตือนไว้เหมือนเดิมเป็น mock
+- **การแก้ไข:**
+  - แก้ `DormAppSwift_Sources/DormiNetX/DormiNetX/DormiNetX.entitlements` ลบ `<key>aps-environment</key>` เหลือ `<dict/>` เพื่อรองรับการ sign ด้วย Personal Team (`BTPTRATVHZ` / `"F N"`)
+  - ไม่แก้ไขหน้า UI ตั้งค่าการแจ้งเตือนในแอป (คงไว้เหมือนเดิมทั้งหมด)
+- **ผลการทดสอบ (Real-Device Build & Signing):**
+  - `xcodebuild -project DormiNetX.xcodeproj -scheme DormiNetX -destination id=00008030-001C65A134C0A02E -allowProvisioningUpdates build`: **BUILD SUCCEEDED** (`exit 0`, 0 errors, 0 warnings)
+  - หมายเหตุ: ผ่านการ build และ signing สำหรับ iPhone `F` แล้ว (ยังไม่ได้ install ทับหรือทำ Field UAT)
+
+## 2027-01-01 13:13 (+07:00) | แก้แอปเด้ง (Crash) ตอนเข้าด่วนจาก SwiftData Lightweight Migration (`RoomType.isDeletedLocally`)
+
+- **คำขอ:** ตรวจสอบว่าทำไมเข้าสู่ระบบด้วยการเข้าด่วนแล้วแอปเด้งออก
+- **หลักฐานจาก Crash Log บน iPhone `F` (`DormiNetX-2027-01-01-130943.ips`):**
+  - `EXC_BREAKPOINT (SIGTRAP)` ภายใน `SwiftData` <- `SyncManager.hasDirtyRecords(_:)` <- `SyncManager.syncWithGoBackend(modelContext:)` <- `RoomListView.body`
+  - **สาเหตุ (Root Cause):** Commit `48e1690` เพิ่มฟิลด์ non-optional `var isDeletedLocally: Bool = false` ใน `@Model RoomType` ทำให้ฐานข้อมูลเดิมบน iPhone `F` (`account_*.store`) มีคอลัมน์ `ZISDELETEDLOCALLY` เป็น `NULL` ในแถวเก่า และเมื่อ `SyncManager` อ่านค่าหลังเข้าสู่ระบบ SwiftData จึง crash ทันที
+- **การแก้ไข:**
+  - เปลี่ยน `RoomType.isDeletedLocally` ใน `DormiNetX/Models/RoomType.swift` เป็น Optional (`Bool? = false`) พร้อมเพิ่ม computed property `isLocallyDeleted: Bool { isDeletedLocally ?? false }` เพื่อคงคอลัมน์ SQLite เดิมและอ่านค่า `NULL` จากแถวเก่าได้โดยไม่ล้างข้อมูลผู้ใช้
+  - อัปเดตจุดอ่านค่าใน `BillsTabView.swift`, `PricingTabView.swift`, `FinanceTabView.swift`, `RoomListView.swift`, และ `SyncManager.swift` ให้ใช้ `isLocallyDeleted`
+- **ผลการตรวจสอบ:**
+  - `xcodebuild -project DormiNetX.xcodeproj -scheme DormiNetX -destination id=00008030-001C65A134C0A02E -allowProvisioningUpdates build`: **BUILD SUCCEEDED** (`exit 0`, 0 errors, 0 warnings)
+
+## 2027-01-01 13:17 (+07:00) | ย้ายโฟลเดอร์ระบบ Xcode (`DerivedData`, `iOS DeviceSupport`, `CoreSimulator/Devices`) กลับมาบนเครื่องหลัก
+
+- **คำขอ:** แก้ error `Couldn't create workspace arena folder .../DerivedData/...` และย้ายแคช/ตัวรันของ Xcode ทั้งหมดมารันบนเครื่องหลักโดยไม่ต้องเสียบไดรฟ์ `FangB`
+- **การดำเนินการ:**
+  - ถอด symlink เดิมที่ชี้ไปยัง `/Volumes/FangB/Main/Developer/...` ทั้ง 3 จุด (`~/Library/Developer/Xcode/DerivedData`, `~/Library/Developer/Xcode/iOS DeviceSupport`, `~/Library/Developer/CoreSimulator/Devices`) แล้วสร้างเป็นโฟลเดอร์จริงบนดิสก์หลักของเครื่อง Mac (ไม่ลบข้อมูลเดิมบน FangB)
+  - รีสตาร์ท `CoreSimulatorService` และตรวจสอบ `xcrun simctl list runtimes` (`iOS 27.2`)
+- **ผลการทดสอบ:**
+  - `xcodebuild -project DormiNetX.xcodeproj -scheme DormiNetX -destination id=00008030-001C65A134C0A02E -allowProvisioningUpdates build` (ใช้ default local `DerivedData`): **BUILD SUCCEEDED** (`exit 0`, 0 errors, 0 warnings)
+
+## 2027-01-01 13:25 (+07:00) | แก้หน้าจอว่างเปล่า (เหลือเฉพาะ GlassBackgroundView) หลังเข้าสู่ระบบด้วยวิธีด่วน
+
+- **คำขอ:** ตรวจสอบและแก้ไขอาการเข้าสู่ระบบด้วยวิธีด่วน (Quick Login / Saved Account) แล้วไม่แสดงข้อมูลอะไร (ค้างอยู่เฉพาะพื้นหลัง `GlassBackgroundView`)
+- **สาเหตุ (Root Cause):**
+  - `LoginView.completeLoginTransition()` ซ่อน UI ทั้งหน้า (`isScreenReady = false`, opacity `0.0`) ก่อนเปลี่ยน `isLoggedIn = true` ด้วยแอนิเมชัน `0.8s`
+  - หากเซสชัน/token เดิมที่บันทึกไว้ในบัญชีเข้าด่วนถูกเซิร์ฟเวอร์ปฏิเสธ (`401 Unauthorized` ระหว่างเรียก `/api/sync/meta`) ภายในช่วง `0.8s` ของ transition, `APIService.handleUnauthorizedIfNeeded` จะสลับ `isLoggedIn = false` และล้าง `authToken = nil` ทำให้ SwiftUI คง `LoginView` เดิมไว้โดยไม่เรียก `.onAppear` ใหม่ ส่งผลให้ `isScreenReady` ค้างเป็น `false` ตลอดไป (เห็นเฉพาะ `GlassBackgroundView`) และไม่มีข้อความแจ้งเตือน
+- **การแก้ไข:**
+  - `DormiNetX/Views/LoginView.swift`: เพิ่ม `.onChange(of: isLoggedIn)` และ `.onChange(of: credentials.token)` รวมถึง failsafe ใน `completeLoginTransition()` เพื่อคืน `isScreenReady = true` ทันทีหากเซสชันหลุดหรือไม่มี token ไม่ให้ค้างจอว่าง
+  - `DormiNetX/Services/APIService.swift`: ตั้งค่า `CredentialStore.shared.errorMessage` เมื่อโดน `401` เพื่อให้แสดงแจ้งเตือนชัดเจนว่าเซสชันหมดอายุ/ไม่ถูกต้องและให้ล็อกอินด้วยอีเมลและรหัสผ่านใหม่
+- **ผลการทดสอบ:** `xcodebuild -project DormiNetX.xcodeproj -scheme DormiNetX -destination id=00008030-001C65A134C0A02E -allowProvisioningUpdates build`: **BUILD SUCCEEDED** (`exit 0`, 0 errors, 0 warnings)
+
+## 2027-01-01 13:33 (+07:00) | ตรวจสอบสาเหตุที่ Xcode ค้างและเครื่องกระตุกตอนสั่ง Run ลง iPhone `F` (Read-Only Diagnosis)
+
+- **คำขอ:** ตรวจสอบว่าทำไมสั่ง Run ใน Xcode แล้วค้าง/เครื่องกระตุกขึ้นข้อความ `LLDB is likely reading from device memory to resolve symbols` พร้อมตรวจเทียบคู่มือและไฟล์ใน Git
+- **การตรวจสอบ:**
+  - อ่าน `docs/DEVELOPMENT_OPERATIONS_RUNBOOK.md` (ส่วนที่ 7 การ Build, Sign และติดตั้งบน iPhone `F`)
+  - ตรวจ `git diff --stat`: ไม่มีการแก้ `DormiNetX.xcscheme` หรือ `project.pbxproj` (แก้เฉพาะ `DormiNetX.entitlements`, `RoomType.swift` + 5 จุดเรียก, `LoginView.swift`, และ `APIService.swift`)
+  - ตรวจ `~/Library/Developer/Xcode/iOS DeviceSupport/iPhone12,1 26.3.1 (23D8133)`: พบขนาด `0B` พร้อมไฟล์ `.copying_lock` และโฟลเดอร์ `.tmp` ขณะที่ `CoreDeviceService` ใช้ CPU ~28.6%, `lldb-rpc-server` ค้างรอ, และ `xcrun devicectl list devices` แสดง iPhone `F` เป็น `unavailable`
+- **สาเหตุที่พบ (Root Cause):**
+  - ไม่ได้เกิดจากบั๊กในโค้ดแอป แต่เกิดจาก `~/Library/Developer/Xcode/iOS DeviceSupport` ที่ย้ายมาสร้างใหม่บนเครื่องหลักยังไม่มีแคช Symbols ของ `iPhone12,1 26.3.1 (23D8133)` ทำให้เมื่อกด `Cmd + R` (แบบติด LLDB Debugger) Xcode ต้องดึง OS Symbols จาก iPhone `F` ใหม่ทั้งหมดและค้างระหว่างถ่ายโอน
+- **แนวทางแก้ไขตาม Runbook:**
+  - ติดตั้งและเปิดแอปผ่าน `xcodebuild build` + `xcrun devicectl device install app` + `xcrun devicectl device process launch` (ไม่ติด LLDB) หรือปิด `Debug executable` ใน Scheme ชั่วคราว หรือนำแคช `iPhone12,1 26.3.1 (23D8133)` จาก `FangB` มาวางใน `~/Library/Developer/Xcode/iOS DeviceSupport/`
+
+## 2027-01-01 13:36 (+07:00) | ติดตั้งทับและเปิดแอป `DormiNetX` บน iPhone `F` สำเร็จตาม Runbook
+
+- **การดำเนินการ (ตาม `docs/DEVELOPMENT_OPERATIONS_RUNBOOK.md` ส่วนที่ 7):**
+  - `xcodebuild build -project DormiNetX.xcodeproj -scheme DormiNetX -configuration Debug -destination 'platform=iOS,id=00008030-001C65A134C0A02E' -allowProvisioningUpdates` -> `exit 0`
+  - `xcrun devicectl device install app --device 00008030-001C65A134C0A02E ...DormiNetX.app` -> `exit 0` (ติดตั้งทับโดยไม่ล้างข้อมูลเดิม)
+  - `xcrun devicectl device process launch --device 00008030-001C65A134C0A02E --terminate-existing com.dorminet.DormiNetX` -> `exit 0`
+- **หมายเหตุเรื่อง `iOS DeviceSupport`:** แคช Symbols ของ `iPhone12,1 26.3.1 (23D8133)` กำลังดาวน์โหลดจากเครื่องมาที่ `3.0 GB` (ยังติด `.copying_lock`/`.tmp`) ซึ่งเป็นสาเหตุที่การกด Run ผ่าน Xcode (แบบติด LLDB) ค้างรอ Symbols แต่การติดตั้ง/เปิดผ่าน `devicectl` ทำงานได้ทันที
+- **สถานะ:** Build, Sign, Install และ Launch บนเครื่องจริงสำเร็จแล้ว (รอผู้ใช้ทดสอบเข้าใช้งานจริงบนหน้าจอ iPhone `F`)
+
+---
+
+## 2027-01-01 13:50 (+07:00) | Pre-Release & Post-Fix QA Audit (R1-R4) -- ตรวจโค้ดครบถ้วน; ติดข้อจำกัดรันคำสั่งจาก CWD ที่ไม่มีอยู่จริง
+
+- **ขอบเขตงาน (ไม่แก้ไขโค้ด/โปรเจกต์/ไฟล์ทดสอบ):**
+  - ตรวจเอกสารตาม R1 (`AGENTS.md`, `project-tracking/README.md`, `docs/DEVELOPMENT_OPERATIONS_RUNBOOK.md`) ครบถ้วน และไม่แก้ไขโค้ดแอป iOS, เทสต์ หรือ backend
+- **สถานะการรันคำสั่ง Runtime (R2, R3, `git status`/`git diff`):**
+  - **BLOCKED:** เครื่องมือ `run_command` (รวมถึง subagent `5c45f2ba-5cb9-42ed-a3ee-408cded01fe3`) ล้มเหลวตั้งแต่ระดับ spawn process ด้วยข้อผิดพลาด `Command failed to run: /Volumes/FangB/dorm_project: no such directory.` เนื่องจาก Command Working Directory เดิม (`/Volumes/FangB/dorm_project`) ไม่มีอยู่บนดิสก์แล้วหลังย้ายงานมาที่ `/Users/fang/dorm_project`
+  - ส่งผลให้ไม่สามารถรัน `DormiNetXTests`, `DormiNetXUITests`, `go test ./...`, `go test -race ./handlers`, `go vet ./...`, `xcodebuild -showdestinations`, `xcrun devicectl list devices` หรือ `git status` / `git diff` ในรอบนี้ได้ (รอการรันยืนยันอีกครั้งเมื่อ CWD ของ environment ชี้มายัง `/Users/fang/dorm_project`)
+- **ผลตรวจโค้ดสำหรับการแก้ไขหลัง `a04cceb` ทั้ง 3 รายการ (Static Code Inspection):**
+  1. **ถอด `aps-environment` และคง UI แจ้งเตือนแบบ Mock:** `DormiNetX/DormiNetX.entitlements` (lines 1-5) เป็น `<dict/>` ว่าง รองรับ Personal Team signing (`BTPTRATVHZ`), `RoomListView.swift` (lines 251-255) แสดง `NotificationOnboardingView`, และ `NotificationManager.swift` (lines 29-31, 41-50) ขอสิทธิ์ local/remote แล้ว log error เมื่อ APNs ลงทะเบียนไม่ได้โดยไม่แครช
+  2. **`RoomType.isDeletedLocally` แบบ Optional (`Bool? = false`):** `RoomType.swift` (lines 18-22) ใช้ `var isDeletedLocally: Bool? = false` พร้อม computed `isLocallyDeleted` และ call sites ใน `BillsTabView.swift:21`, `PricingTabView.swift:23`, `FinanceTabView.swift:27`, `RoomListView.swift:442`, และ `SyncManager.swift:487, 529, 845, 846, 1094` เปลี่ยนมาใช้ `isLocallyDeleted` ครบถ้วน
+  3. **กันค้างหน้า `GlassBackgroundView` เมื่อ token หมดอายุ (`401`):** `APIService.swift` (`handleUnauthorizedIfNeeded`, lines 729-748) เคลียร์ session และตั้ง `CredentialStore.shared.errorMessage` เมื่อไม่ใช่ auth endpoint, และ `LoginView.swift` (lines 465-478, 826-852) มี `.onChange` ของ `isLoggedIn`/`credentials.token` พร้อม failsafe timer `0.85s` คืนค่า `isScreenReady = true` (พบความเสี่ยงค้างกรณี saved account token ถูก revoke ฝั่งเซิร์ฟเวอร์ใน `F-07`)
+- **สรุปข้อบกพร่องและความเสี่ยงที่พบจากโค้ด (`F-01` ถึง `F-11`):**
+  - **High:** `F-01` (`line_snapshot.go:929-939` ไม่ sync `amount` หลัง `/api/payments/adjust` หรือ `PATCH /api/payments`), `F-02` (`maintenance_cleanup.go:37-49` + `line_snapshot.go:945-985` คืนชีพแถวที่ถูกลบ), `F-03` (`MaintenanceTabView.swift:25-49` vs `line_snapshot.go:349-358, 748-751` เกิด 409 sync loop เมื่อส่งราคา 0 หรือไม่มี LINE), `F-04` (`PricingTabView.swift:222-241, 358-375` และ `RoomsTabView.swift:146-163` ใช้ `.swipeActions` นอก `List`), `F-05` (`FinanceTabView.swift:1280-1315, 1383-1416` + `api_payments.go:552-575, 714-718` ช่องโหว่ void/refund/delete บนบิล partial), `F-06` (`PricingTabView.swift:125-138` แก้เลขห้องแล้วไม่ cascade ไปยัง tenant/payment/maintenance)
+  - **Medium-High / Medium:** `F-07` (`LoginView.swift:780-814`, `APIService.swift:729-748`, `RoomListView.swift:1044-1055` saved account token loop และข้อมูลบัญชีปนกัน), `F-08` (`AdminManagementTabView.swift:696-713` + `APIService.swift:831-849` รูปโปรไฟล์บันทึกเฉพาะในเครื่อง), `F-09` (`TenantsTabView.swift:1138-1158, 1586, 1627-1653` บิลผ่อน/ย้ายเข้า), `F-10` (`RoomListView.swift:433-439` + `DashboardViewModel.swift:206-210`), `F-11` (`api_users.go`, `api_payments.go`, `line_snapshot.go:513-532, 714-725`)
+- **สถานะ:** ตรวจเอกสารและโค้ดเสร็จสมบูรณ์ พร้อมส่งรายงานฉบับเต็ม; การทดสอบบน Simulator, Backend และ iPhone `F` ยัง **ติดเงื่อนไข (BLOCKED)** จาก Working Directory `/Volumes/FangB/dorm_project` ที่ไม่มีอยู่จริง
+
+## 2027-01-01 14:07 (+07:00) | แก้ไขบั๊กจากรายงาน Teamwork QA (`F-01` ถึง `F-11`) และทดสอบซ้ำครบ Backend + iOS
+
+- **คำขอ:** แก้ไขบั๊กและจุดเสี่ยงที่ทีม Teamwork ตรวจพบ (`F-01` ถึง `F-11`) แล้วทดสอบซ้ำทั้งหมด
+- **รายการแก้ไขฝั่ง Backend (`/Users/fang/dorm_project/backend-dorm`):**
+  - `F-01` (`handlers/line_snapshot.go`): เพิ่มการซิงก์ฟิลด์ `amount` จาก `tenantDB.payments` กลับเข้า `payload["payments"]` ใน `mergeTenantOperationalState` เพื่อไม่ให้ยอดบิลหลัง `adjust`/`PATCH` หาย
+  - `F-02` (`handlers/line_snapshot.go`): prune รายการ `maintenance` ที่มี `id` แต่ถูกลบออกจาก `tenantDB.maintenances` (เช่นจาก `RunMaintenanceCleanup`) ออกจาก `payload["maintenance"]` เพื่อป้องกันการคืนชีพหลัง sync
+  - `F-05` (`handlers/api_payments.go`): ห้าม `DELETE /api/payments` และ `/api/payments/void` บนบิล `partial` ที่มี `paid_amount > 0` และเปิดให้ `/api/payments/refund` รองรับทั้ง `paid` และ `partial`
+  - `F-11` (`handlers/api_users.go`, `handlers/line_snapshot.go`): สร้าง `external_id` ให้ `POST /api/users` และอัปเดต `master.line_links` เป็น `'unlinked'` เมื่อผู้เช่าย้ายออกผ่าน snapshot sync
+- **รายการแก้ไขฝั่ง iOS (`/Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX`):**
+  - `F-03` (`Views/MaintenanceTabView.swift`): ป้องกันการบันทึกสถานะ `"รออนุมัติค่าใช้จ่าย"` เมื่อ `cost <= 0` พร้อมแสดงคำเตือนใน UI เพื่อลดปัญหา `409 Conflict` ตอน sync
+  - `F-04` (`Views/PricingTabView.swift`, `Views/RoomsTabView.swift`): เพิ่มปุ่ม `Menu` (`ellipsis.circle`) สำหรับแก้ไข/ลบประเภทห้อง, แก้ไข/ลบห้องว่าง, และย้ายห้องผู้เช่าโดยตรง (ไม่ต้องพึ่ง `.swipeActions` นอก `List`)
+  - `F-05` (`Views/FinanceTabView.swift`): ซ่อน `Void` และเปิด `Refund` สำหรับบิล `partial` ที่มี `paidAmount > 0` พร้อมรีเซ็ต `paidAmount = 0` เมื่อคืนเงินสำเร็จ
+  - `F-06` (`Views/PricingTabView.swift`): เมื่อเปลี่ยน `roomNumber` ใน `PricingRoomEditor` ให้ cascade อัปเดต `DormUser`, `Payment`, และ `Maintenance` ที่เกี่ยวข้องทั้งหมดพร้อมตั้ง `isDirty = true`
+  - `F-07` (`Services/CredentialStore.swift`, `Services/APIService.swift`, `Views/LoginView.swift`, `Views/AdminManagementTabView.swift`, `Views/RoomListView.swift`): ล้าง `SavedAccount.token` ใน `savedAccountsHistory` เมื่อเจอ `401` หรือเปลี่ยนรหัสผ่านตัวเอง และล้าง `userName`/`userEmail` ตอน logout
+  - `F-08` (`Services/APIService.swift`): อัปโหลดรูปโปรไฟล์แอดมินไปยัง `POST /api/admins/profile-image?id=...` ควบคู่กับการบันทึกในเครื่องเมื่อมี session token
+  - `F-09` (`Views/TenantsTabView.swift`): รีเซ็ต `installmentMonths`/`installmentAmount` เมื่อสลับกลับเป็น `"full_payment"`, และเติม `depositFee` กับ `paymentDate` ใน `ensureMoveInInstallmentPayments`
+  - `F-10` (`Views/RoomListView.swift`, `Views/DashboardViewModel.swift`): ปฏิเสธ `moveInDate` ที่ว่าง/ไม่ถูกต้องใน `shouldCreatePayment`, ตรวจ `contractEndDate`, และปรับ `pendingUsers` ให้ใช้ `activeCurrentPayments` พร้อม fallback `userId == 0` ตามเลขห้อง
+- **จุดที่ยังไม่ได้แก้ในรอบนี้ (ตั้งใจแยกไว้):**
+  - การแยกโฟลเดอร์ `PaymentSlips/` และ `CustomBackgrounds/` ราย `accountID` (`F-07` ส่วนย่อย) และการบังคับ `VerifySlip`/replay check บน legacy REST `POST`/`PUT /api/payments` (`F-11` ส่วนย่อย)
+- **ผลการทดสอบหลังแก้ไข:**
+  - `go vet ./...`: **PASS** (`exit 0`)
+  - `go test -count=1 ./...`: **PASS** (`core`, `handlers`, `utils`)
+  - `go test -count=1 -race ./handlers ./core`: **PASS** (`0` data races)
+  - `DormiNetXTests` (`iPhone 17` / `iOS 27.2`): **68/68 PASS** (`0 failures`)
+  - `DormiNetXUITests` (`iPhone 17` / `iOS 27.2`): **6/6 PASS** (`0 failures`)
+  - Physical iPhone `F` (`00008030-001C65A134C0A02E`): เชื่อมต่ออยู่ — Build, Sign, Install ทับ (ไม่ล้างข้อมูลเดิม) และ Launch ลง iPhone F สำเร็จ (exit 0)

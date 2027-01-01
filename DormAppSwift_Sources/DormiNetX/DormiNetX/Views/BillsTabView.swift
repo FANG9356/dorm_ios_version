@@ -16,7 +16,7 @@ struct BillsTabView: View {
 
     private var payments: [Payment] { allPayments.filter { !$0.isDeletedLocally } }
     private var rooms: [Room] { allRooms.filter { !$0.isDeletedLocally } }
-    private var activeRoomTypes: [RoomType] { roomTypes.filter { !$0.isDeletedLocally } }
+    private var activeRoomTypes: [RoomType] { roomTypes.filter { !$0.isLocallyDeleted } }
     private var visiblePayments: [Payment] { payments.filter(matchesSearch) }
     private var billSections: [(title: String, subtitle: String, icon: String, payments: [Payment])] {
         [

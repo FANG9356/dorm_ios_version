@@ -455,18 +455,23 @@ struct RoomListView: View {
     }
 
     private func shouldCreatePayment(for user: DormUser, month: String) -> Bool {
+        let moveIn = moveInMonth(for: user)
+        guard !moveIn.isEmpty else { return false }
         if user.status == "จอง" {
-            return month == moveInMonth(for: user)
+            return month == moveIn
         }
-
-        let moveInMonth = moveInMonth(for: user)
-        guard !moveInMonth.isEmpty else { return true }
-        return month >= moveInMonth
+        if !user.contractEndDate.isEmpty,
+           let endMonth = BillingCycle.normalizedMonthKey(String(user.contractEndDate.prefix(7))),
+           !endMonth.isEmpty,
+           month > endMonth {
+            return false
+        }
+        return month >= moveIn
     }
 
     private func roomType(for user: DormUser) -> RoomType? {
         guard let room = rooms.first(where: { clean($0.roomNumber) == clean(user.roomNumber) && !$0.isDeletedLocally }) else { return nil }
-        return roomTypes.first { !$0.isDeletedLocally && clean($0.name) == clean(room.roomType) }
+        return roomTypes.first { !$0.isLocallyDeleted && clean($0.name) == clean(room.roomType) }
     }
 
     private func isPayment(_ payment: Payment, for user: DormUser) -> Bool {
@@ -951,6 +956,8 @@ struct SidebarMenu: View {
                             APIService.shared.currentEmail = nil
                             APIService.shared.userRole = nil
                             UserDefaults.standard.removeObject(forKey: "adminID")
+                            UserDefaults.standard.removeObject(forKey: "userName")
+                            UserDefaults.standard.removeObject(forKey: "userEmail")
                             Task { await APIService.shared.logout(token: tokenToRevoke) }
                             
                             withAnimation(.easeInOut(duration: 0.4)) {

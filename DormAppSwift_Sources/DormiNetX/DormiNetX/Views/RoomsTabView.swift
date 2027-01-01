@@ -163,6 +163,18 @@ private struct RoomManagementRow: View {
                 if room.isDirty || room.isDeletedLocally {
                     SyncStatusBadge(isDirty: room.isDirty, isDeletedLocally: room.isDeletedLocally)
                 }
+
+                if tenant != nil {
+                    Menu {
+                        Button(action: onMove) {
+                            Label("ย้ายห้อง", systemImage: "arrow.left.arrow.right")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 18))
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .contextMenu {
