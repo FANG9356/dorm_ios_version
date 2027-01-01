@@ -865,9 +865,129 @@ class APIService {
             throw error
         }
     }
+
+    // MARK: - 1-on-1 Resident Messaging
+    func fetchMessageThreads() async throws -> (threads: [ResidentMessageThread], unreadTotal: Int) {
+        let data = try await performGetRequest(path: "/messages")
+        let decoded = try JSONDecoder().decode(ResidentThreadsResponse.self, from: data)
+        return (decoded.threads, decoded.unreadTotal)
+    }
+
+    func fetchMessages(lineUserID: String) async throws -> [ResidentMessageItem] {
+        let encoded = lineUserID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? lineUserID
+        let data = try await performGetRequest(path: "/messages?line_user_id=\(encoded)")
+        let decoded = try JSONDecoder().decode(ResidentMessagesResponse.self, from: data)
+        return decoded.messages
+    }
+
+    func sendMessageReply(lineUserID: String, message: String) async throws -> ResidentMessageItem {
+        guard let token = authToken, !token.isEmpty else {
+            throw NSError(domain: "APIError", code: 401, userInfo: [NSLocalizedDescriptionKey: "No auth token"])
+        }
+        guard let url = URL(string: "\(baseURL)/messages/reply") else {
+            throw NSError(domain: "APIError", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid URL"])
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "line_user_id": lineUserID,
+            "message": message
+        ])
+        let (data, response) = try await performDataRequest(request)
+        if response.statusCode != 200 {
+            handleUnauthorizedIfNeeded(statusCode: response.statusCode, url: url)
+            if response.statusCode == 401 {
+                throw NSError(domain: "APIError", code: 401, userInfo: [NSLocalizedDescriptionKey: "Session expired"])
+            }
+            let messageText = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+                ?? "Server error (\(response.statusCode))"
+            throw NSError(domain: "APIError", code: response.statusCode, userInfo: [NSLocalizedDescriptionKey: messageText])
+        }
+        let decoded = try JSONDecoder().decode(ResidentReplyResponse.self, from: data)
+        return decoded.message
+    }
+
+    func markMessagesRead(lineUserID: String) async {
+        guard let token = authToken, !token.isEmpty,
+              let url = URL(string: "\(baseURL)/messages/read") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["line_user_id": lineUserID])
+        _ = try? await performDataRequest(request)
+    }
 }
 
 // MARK: - Models
+struct ResidentMessageThread: Identifiable, Codable, Equatable {
+    let lineUserID: String
+    let userID: Int
+    let roomNumber: String
+    let residentName: String
+    let lastMessage: String
+    let lastSenderRole: String
+    let lastMessageAt: String
+    let unreadCount: Int
+
+    var id: String { lineUserID }
+
+    enum CodingKeys: String, CodingKey {
+        case lineUserID = "line_user_id"
+        case userID = "user_id"
+        case roomNumber = "room_number"
+        case residentName = "resident_name"
+        case lastMessage = "last_message"
+        case lastSenderRole = "last_sender_role"
+        case lastMessageAt = "last_message_at"
+        case unreadCount = "unread_count"
+    }
+}
+
+struct ResidentMessageItem: Identifiable, Codable, Equatable {
+    let id: Int
+    let userID: Int
+    let roomNumber: String
+    let lineUserID: String
+    let senderRole: String
+    let senderName: String
+    let message: String
+    let isRead: Bool
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userID = "user_id"
+        case roomNumber = "room_number"
+        case lineUserID = "line_user_id"
+        case senderRole = "sender_role"
+        case senderName = "sender_name"
+        case message
+        case isRead = "is_read"
+        case createdAt = "created_at"
+    }
+}
+
+private struct ResidentThreadsResponse: Codable {
+    let threads: [ResidentMessageThread]
+    let unreadTotal: Int
+
+    enum CodingKeys: String, CodingKey {
+        case threads
+        case unreadTotal = "unread_total"
+    }
+}
+
+private struct ResidentMessagesResponse: Codable {
+    let messages: [ResidentMessageItem]
+}
+
+private struct ResidentReplyResponse: Codable {
+    let status: String
+    let message: ResidentMessageItem
+}
 struct ServerBackupItem: Identifiable, Codable {
     let name: String
     let type: String

@@ -309,6 +309,8 @@ struct RoomListView: View {
             TransfersTabView()
         case .maintenance:
             MaintenanceTabView(showingEditor: $showAddMaintenance)
+        case .messages:
+            MessagesTabView()
         case .adminManagement:
             AdminManagementTabView()
         case .securityToken:

@@ -803,3 +803,15 @@
   - ลบ `LinearGradient` ทึบแสงด้านหลังแถบหัวจอบนสุดออก เพื่อให้พื้นหลัง `GlassBackgroundView` โปร่งต่อเนื่องเต็มจอ
   - ปรับ transition ตอนสลับแท็บเป็น `.opacity` (`easeOut(duration: 0.15)`) ลดการซ้อนทับระหว่างหน้าเก่ากับหน้าใหม่
 - **ผลลัพธ์:** Build, Sign, Install ทับลง iPhone F สำเร็จ (exit 0)
+
+## 2027-01-01 - Resident-Admin 1-on-1 Messaging (LINE OA <-> iOS App)
+
+### Summary
+- Fixed LINE bot `"ฝากข้อความถึงแอดมิน"` (`backend-dorm/handlers/line_bot.go`) so linked residents enter `bot_state = 'contact_admin'` instead of staying in `'none'` and falling back to the welcome menu on their next message.
+- Added `resident_messages` table and indexes in `backend-dorm/handlers/tenant_db.go` to persist 1-on-1 resident and admin messages per tenant database.
+- Added `backend-dorm/handlers/api_messages.go` (`GET /api/messages`, `POST /api/messages/reply`, `POST /api/messages/read`) wired in `backend-dorm/handlers/api_dorm.go`, delivering admin replies to LINE via `PushLineMessageWithError`.
+- Added iOS Glassmorphic **"ข้อความตอบกลับ"** screen (`DashboardTab.messages`, `MessagesTabView.swift`, `APIService.swift`, `RoomListView.swift`) with conversation thread list, search, unread badges, and real-time reply sheet.
+
+### Verification
+- `go vet ./...`, `go test -count=1 ./...`, and `go test -count=1 -race ./handlers ./core` passed (including `TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu` and `TestMessagesAPIThreadsReplyAndRead`).
+- `DormiNetXTests` passed (69/69) on `iPhone 17` Simulator (`iOS 27.2`), and built/installed/launched on physical `iPhone F`.

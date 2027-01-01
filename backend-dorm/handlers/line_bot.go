@@ -335,14 +335,25 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 	}
 	
 	if text == "ฝากข้อความถึงแอดมิน" {
-		replyToLine(replyToken, "สามารถพิมพ์ข้อความหรือคำถามทิ้งไว้ได้เลยค่ะ แอดมินจะเข้ามาตอบกลับให้เร็วที่สุดนะคะ")
+		var userID int
+		var roomNumber string
+		err := db.QueryRow("SELECT user_id, room_number FROM users WHERE line_user_id = ?", lineUserID).Scan(&userID, &roomNumber)
+		if err != nil || strings.TrimSpace(roomNumber) == "" {
+			replyToLine(replyToken, "คุณยังไม่ได้ผูกบัญชีห้องพักค่ะ โปรดกดปุ่ม 'ผูกบัญชี' จากเมนูด้านล่าง")
+			return
+		}
+		db.Exec("UPDATE users SET bot_state = 'contact_admin' WHERE line_user_id = ?", lineUserID)
+		replyToLineWithQuickReply(replyToken, "สามารถพิมพ์ข้อความหรือคำถามทิ้งไว้ได้เลยค่ะ แอดมินจะเข้ามาตอบกลับให้เร็วที่สุดนะคะ\n(หากต้องการกลับสู่เมนูหลัก กดปุ่ม 'เมนู' ด้านล่าง)", []string{"เมนู"})
 		return
 	}
 
-	var roomNumber, botState string
-	err := db.QueryRow("SELECT room_number, bot_state FROM users WHERE line_user_id = ?", lineUserID).Scan(&roomNumber, &botState)
+	var userID int
+	var roomNumber, fullName, botState string
+	err := db.QueryRow("SELECT user_id, room_number, full_name, bot_state FROM users WHERE line_user_id = ?", lineUserID).Scan(&userID, &roomNumber, &fullName, &botState)
 	if err != nil {
+		userID = 0
 		roomNumber = ""
+		fullName = ""
 		botState = "none"
 	}
 
@@ -398,6 +409,26 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 				replyToLine(replyToken, "รับเรื่องแจ้งซ่อมเรียบร้อยแล้วค่ะ แอดมินจะรีบตรวจสอบและส่งช่างเข้าไปดำเนินการให้นะคะ")
 			}
 			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
+			return
+		}
+	} else if botState == "contact_admin" {
+		if text == "เมนู" || text == "ยกเลิก" || text == "ออก" {
+			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
+		} else if text != "การเงิน" && text != "แจ้งซ่อม" && !strings.HasPrefix(text, "ผูกบัญชี") {
+			msgText := strings.TrimSpace(text)
+			if msgText == "" {
+				replyToLineWithQuickReply(replyToken, "กรุณาพิมพ์ข้อความที่ต้องการส่งถึงนิติบุคคลค่ะ", []string{"เมนู"})
+				return
+			}
+			_, insertErr := db.Exec(
+				"INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, created_at) VALUES (?, ?, ?, 'resident', ?, ?, 0, ?)",
+				userID, roomNumber, lineUserID, fullName, msgText, canonicalUTCTimestamp(),
+			)
+			if insertErr != nil {
+				replyToLine(replyToken, "เกิดข้อผิดพลาดในการบันทึกข้อความ กรุณาลองใหม่อีกครั้งค่ะ")
+				return
+			}
+			replyToLineWithQuickReply(replyToken, "ส่งข้อความถึงนิติบุคคลเรียบร้อยค่ะ แอดมินจะตอบกลับผ่านแชทนี้โดยเร็วที่สุดนะคะ\nสามารถพิมพ์ข้อความเพิ่มเติมต่อได้เลย หรือกด 'เมนู' เพื่อกลับสู่เมนูหลัก", []string{"เมนู"})
 			return
 		}
 	}
@@ -786,11 +817,25 @@ func replyToLine(replyToken, text string) {
 	}
 }
 
+var linePushTextFn = pushLineTextDirect
+
 // PushLineMessage sends a direct message to a user
 func PushLineMessage(lineUserID, text string) {
+	_ = PushLineMessageWithError(lineUserID, text)
+}
+
+// PushLineMessageWithError sends a direct text message to a LINE user and returns any delivery error.
+func PushLineMessageWithError(lineUserID, text string) error {
+	return linePushTextFn(lineUserID, text)
+}
+
+func pushLineTextDirect(lineUserID, text string) error {
 	token := getLineToken()
-	if token == "" || lineUserID == "" {
-		return
+	if token == "" {
+		return fmt.Errorf("LINE channel access token is not configured")
+	}
+	if lineUserID == "" {
+		return fmt.Errorf("missing line_user_id")
 	}
 
 	url := "https://api.line.me/v2/bot/message/push"
@@ -802,15 +847,23 @@ func PushLineMessage(lineUserID, text string) {
 	}
 	jsonBody, _ := json.Marshal(body)
 
-	req, _ := http.NewRequest("POST", url, bytes.NewBuffer(jsonBody))
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonBody))
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
-	if err == nil {
-		resp.Body.Close()
+	if err != nil {
+		return err
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("LINE push failed with HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func replyToLineWithImage(replyToken, text, imageURL string) {

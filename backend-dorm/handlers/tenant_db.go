@@ -235,4 +235,18 @@ func InitializeTenantDatabase(db *sql.DB) {
 	execTenantMigration(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_maintenances_slip_payload ON maintenances(slip_payload) WHERE slip_payload != '' AND slip_payload IS NOT NULL`)
 
 	execTenantMigration(db, `CREATE TABLE IF NOT EXISTS line_notification_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, line_user_id TEXT, message_type TEXT, payload TEXT, status TEXT DEFAULT 'pending', created_at TEXT, updated_at TEXT, retry_count INTEGER DEFAULT 0, next_retry_at TEXT, error_message TEXT)`)
+
+	execTenantMigration(db, `CREATE TABLE IF NOT EXISTS resident_messages (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER DEFAULT 0,
+		room_number TEXT DEFAULT '',
+		line_user_id TEXT NOT NULL DEFAULT '',
+		sender_role TEXT NOT NULL DEFAULT 'resident',
+		sender_name TEXT DEFAULT '',
+		message TEXT NOT NULL DEFAULT '',
+		is_read INTEGER DEFAULT 0,
+		created_at TEXT NOT NULL DEFAULT ''
+	)`)
+	execTenantMigration(db, `CREATE INDEX IF NOT EXISTS idx_resident_messages_line_user ON resident_messages(line_user_id, id)`)
+	execTenantMigration(db, `CREATE INDEX IF NOT EXISTS idx_resident_messages_unread ON resident_messages(sender_role, is_read)`)
 }

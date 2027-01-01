@@ -12,6 +12,7 @@ func SetupDormRoutes(master, db *sql.DB) {
 	SetupRoomRoutes(db)
 	SetupUserRoutes(db)
 	SetupMaintenanceRoutes(master, db)
+	SetupMessageRoutes(master, db)
 	SetupSyncRoutes(db)
 }
  
