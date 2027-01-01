@@ -76,7 +76,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Built-in System Integration:** รองรับ Dark Mode, Dynamic Type (ขยายตัวอักษรเพื่อผู้สูงอายุ), และ VoiceOver สำหรับการเข้าถึง (Accessibility) ได้ในตัว
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(ตัวอย่างการสร้าง Status Timeline แบบ Monochrome ใน [MaintenanceTabView.swift](file:///Volumes/FangB/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/Views/MaintenanceTabView.swift)):*
+  *(ตัวอย่างการสร้าง Status Timeline แบบ Monochrome ใน [MaintenanceTabView.swift](file:///Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/Views/MaintenanceTabView.swift)):*
   ```swift
   struct MaintenanceStatusBadge: View {
       let status: MaintenanceStatus
@@ -109,7 +109,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
 
 - **บทบาทและรูปแบบการทำงาน (How It Works):**
   - เป็น Persistence Layer หลักของแอป จัดเก็บข้อมูลห้องพัก (Room), ผู้เช่า (Tenant), บิลค่าเช่า (Payment), งานซ่อม (Maintenance), และบันทึกระบบ (LocalSystemLog)
-  - นำเสนอสถาปัตยกรรม **Account-Scoped Store** ใน [AccountScopedStore.swift](file:///Volumes/FangB/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/DormApp.swift): แยกไฟล์ฐานข้อมูล SQLite ตาม `adminID` ของผู้ดูแลแต่ละคน เช่น `account_1.store`, `account_2.store`
+  - นำเสนอสถาปัตยกรรม **Account-Scoped Store** ใน [AccountScopedStore.swift](file:///Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/DormApp.swift): แยกไฟล์ฐานข้อมูล SQLite ตาม `adminID` ของผู้ดูแลแต่ละคน เช่น `account_1.store`, `account_2.store`
   - ปรับปรุงการสืบค้นข้อมูลให้อยู่บน In-memory Filtering (`.filter { !$0.isDeletedLocally }`) เพื่อเลี่ยงข้อจำกัดของตัวแปลง `#Predicate` บน CoreData Engine
 
 - **เหตุผลที่เลือกใช้ (Why Chosen):**
@@ -118,7 +118,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Account Isolation on Shared Devices:** หากผู้ดูแลสลับบัญชีในเครื่องเดียวกัน แอปจะปิด Store เก่าและเปิด Store ของผู้ดูแลคนใหม่ทันที ป้องกันข้อมูลข้ามหอพักปะปนกันบนแคชเครื่อง
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(ตัดตอนจาก [DormApp.swift](file:///Volumes/FangB/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/DormApp.swift#L23-L46)):*
+  *(ตัดตอนจาก [DormApp.swift](file:///Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/DormApp.swift#L23-L46)):*
   ```swift
   static func makeContainer(accountID: Int) throws -> ModelContainer {
       guard accountID > 0 else { throw AccountStoreError.invalidAccountID }
@@ -157,7 +157,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Persistence Across App Reinstalls:** หากผู้ใช้เผลอลบแอปและติดตั้งใหม่ เซสชันความปลอดภัยยังคงสามารถกู้คืนหรือล้างได้อย่างถูกต้องตามนโยบายระบบ
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(ตัดตอนจาก [CredentialStore.swift](file:///Volumes/FangB/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/Services/CredentialStore.swift#L10-L45)):*
+  *(ตัดตอนจาก [CredentialStore.swift](file:///Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/Services/CredentialStore.swift#L10-L45)):*
   ```swift
   struct KeychainValueStore: SecureValueStore {
       var service = "com.dorminet.DormiNetX.credentials"
@@ -200,7 +200,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Multinational Tenant Readiness:** หอพักยุคปัจจุบันมีผู้เช่าชาวต่างชาติ (โดยเฉพาะนักศึกษาหรือผู้ทำงานชาวจีนและสากล) การรองรับหลายภาษาช่วยเพิ่มมูลค่าและขยายกลุ่มลูกค้าได้ทันที
 
 - **ตัวอย่างการใช้งานจริง (Usage Example):**
-  *(การสลับภาษาแบบ Dynamic Runtime Switching ใน [LocalizationManager.swift](file:///Volumes/FangB/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/Services/LocalizationManager.swift)):*
+  *(การสลับภาษาแบบ Dynamic Runtime Switching ใน [LocalizationManager.swift](file:///Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX/DormiNetX/Services/LocalizationManager.swift)):*
   ```swift
   @AppStorage("app_language") private var appLanguage: String = "th"
 
@@ -276,7 +276,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Built-in Race Detector:** มีคำสั่ง `go test -race` ช่วยตรวจจับปัญหา Data Race ในหน่วยความจำได้ตั้งแต่ช่วงพัฒนา
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(การใช้ Goroutine และ Ticker ในระบบคิวส่งข้อความแจ้งเตือน [line_notification_outbox.go](file:///Volumes/FangB/dorm_project/backend-dorm/handlers/line_notification_outbox.go#L37-L48)):*
+  *(การใช้ Goroutine และ Ticker ในระบบคิวส่งข้อความแจ้งเตือน [line_notification_outbox.go](file:///Users/fang/dorm_project/backend-dorm/handlers/line_notification_outbox.go#L37-L48)):*
   ```go
   func StartLineNotificationWorker(db *sql.DB) {
       go func() {
@@ -311,7 +311,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Granular Backup & Disaster Recovery:** สามารถสำรองข้อมูลหรือกู้คืนเฉพาะหอพักใดหอพักหนึ่งได้ทันทีโดยการก๊อปปี้ไฟล์เดียว โดยไม่ส่งผลกระทบต่อหอพักอื่นในระบบ
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(การสลับเปิดฐานข้อมูลเฉพาะ Tenant ใน [tenant_db.go](file:///Volumes/FangB/dorm_project/backend-dorm/handlers/tenant_db.go)):*
+  *(การสลับเปิดฐานข้อมูลเฉพาะ Tenant ใน [tenant_db.go](file:///Users/fang/dorm_project/backend-dorm/handlers/tenant_db.go)):*
   ```go
   func GetTenantDBPath(tenantID int) string {
       return filepath.Join(tenantDBDir, fmt.Sprintf("tenant_%d.db", tenantID))
@@ -352,7 +352,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Lightweight Alternative to CRDT:** มีความซับซ้อนน้อยกว่า CRDT แต่ให้ความแม่นยำทางบัญชีและสถานะห้องพักที่ตรวจสอบย้อนกลับได้แบบสมบูรณ์
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(ตัดตอนจาก [sync_push.go](file:///Volumes/FangB/dorm_project/backend-dorm/handlers/sync_push.go#L84-L105)):*
+  *(ตัดตอนจาก [sync_push.go](file:///Users/fang/dorm_project/backend-dorm/handlers/sync_push.go#L84-L105)):*
   ```go
   result, err := db.Exec(`INSERT INTO sync_snapshots
       (snapshot_id, account_id, version, payload, checksum, size, device_id, created_at, created_by_admin_id)
@@ -390,7 +390,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Transparent Dispute Resolution:** เมื่อเกิดข้อพิพาทเรื่องค่าเช่า สามารถเปิดดู Audit Trail ได้ทันทีว่าใครเป็นคนปรับยอด เมื่อไหร่ ด้วยเหตุผลใด
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(การยกเลิกบิลและบันทึกลง Audit Trail ใน [api_payments.go](file:///Volumes/FangB/dorm_project/backend-dorm/handlers/api_payments.go#L490-L498)):*
+  *(การยกเลิกบิลและบันทึกลง Audit Trail ใน [api_payments.go](file:///Users/fang/dorm_project/backend-dorm/handlers/api_payments.go#L490-L498)):*
   ```go
   // บันทึกธุรกรรม Void ลงในตาราง financial_audits โดยไม่อนุญาตให้ลบประวัติเดิม
   _, err = tx.Exec(`INSERT INTO financial_audits
@@ -408,7 +408,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
 ### 3.5 PromptPay EMVCo Standard & CRC-16 Checksum Generator
 
 - **บทบาทและรูปแบบการทำงาน (How It Works):**
-  - นำมาตรฐานสากล **EMVCo QR Code Specification** มาเขียนเป็นเอนจินภาษา Go ใน [promptpay.go](file:///Volumes/FangB/dorm_project/backend-dorm/utils/promptpay.go)
+  - นำมาตรฐานสากล **EMVCo QR Code Specification** มาเขียนเป็นเอนจินภาษา Go ใน [promptpay.go](file:///Users/fang/dorm_project/backend-dorm/utils/promptpay.go)
   - เข้ารหัสข้อมูลประกอบด้วย:
     - **Tag 00 / 01:** Format Indicator (`01`) และ Point of Initiation (`12` Dynamic)
     - **Tag 29:** Merchant Account Info บรรจุ PromptPay Application ID (`A000000677010111`) ร่วมกับเบอร์มือถือ หรือเลขประจำตัวผู้เสียภาษี 13 หลักของเจ้าของหอ
@@ -422,7 +422,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Typo Elimination:** ยอดเงินถูกล็อกระบุใน QR Code ลูกบ้านไม่ต้องพิมพ์ตัวเลขเอง ขจัดปัญหาลูกบ้านพิมพ์ยอดเงินตกหล่น
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(ตัดตอนจาก [promptpay.go](file:///Volumes/FangB/dorm_project/backend-dorm/utils/promptpay.go#L49-L56)):*
+  *(ตัดตอนจาก [promptpay.go](file:///Users/fang/dorm_project/backend-dorm/utils/promptpay.go#L49-L56)):*
   ```go
   payload := "000201010212" + tag29 + "5802TH5303764" + tag54 + "6304"
   table := crc16.MakeTable(crc16.CRC16_CCITT_FALSE)
@@ -467,7 +467,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Controlled Maintenance Workflow:** ป้องกันปัญหาช่างแอบเข้าไปซ่อมโดยลูกบ้านไม่ยินยอมราคา ระบบจะล็อกขั้นตอนไว้จนกว่าลูกบ้านจะกดยืนยันผ่าน Flex Message
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(การส่งใบเสนอราคาและปุ่ม Action ใน [line_bot.go](file:///Volumes/FangB/dorm_project/backend-dorm/handlers/line_bot.go)):*
+  *(การส่งใบเสนอราคาและปุ่ม Action ใน [line_bot.go](file:///Users/fang/dorm_project/backend-dorm/handlers/line_bot.go)):*
   ```json
   {
     "type": "bubble",
@@ -523,7 +523,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
   - **Automation:** ช่วยให้ระบบรับชำระเงินสามารถออกใบเสร็จและตัดยอดหนี้ได้ตลอด 24 ชั่วโมง แม้ลูกบ้านโอนเงินตอนเที่ยงคืน
 
 - **ตัวอย่างการใช้งานจริงในโค้ด (Usage Example):**
-  *(การถอดรหัส QR Payload เพื่อป้องกัน Replay Attack ใน [slip_verification.go](file:///Volumes/FangB/dorm_project/backend-dorm/utils/slip_verification.go#L48-L65)):*
+  *(การถอดรหัส QR Payload เพื่อป้องกัน Replay Attack ใน [slip_verification.go](file:///Users/fang/dorm_project/backend-dorm/utils/slip_verification.go#L48-L65)):*
   ```go
   // ถอดรหัส QR Payload จากรูปภาพเพื่อใช้เป็น Replay Protection
   bmp, _ := gozxing.NewBinaryBitmapFromImage(img)
@@ -579,7 +579,7 @@ DormiNetX จึงเลือกใช้หลักการ **Local-First A
 ### 5.2 Automated Safe Deploy Pipeline with Instant Rollback (`deploy_flex_safe_remote.sh`)
 
 - **บทบาทและรูปแบบการทำงาน (How It Works):**
-  - สคริปต์ [deploy_flex_safe_remote.sh](file:///Volumes/FangB/dorm_project/backend-dorm/scripts/deploy_flex_safe_remote.sh) จัดการขั้นตอนการส่งมอบโค้ดขึ้นเซิร์ฟเวอร์แบบอัตโนมัติ:
+  - สคริปต์ [deploy_flex_safe_remote.sh](file:///Users/fang/dorm_project/backend-dorm/scripts/deploy_flex_safe_remote.sh) จัดการขั้นตอนการส่งมอบโค้ดขึ้นเซิร์ฟเวอร์แบบอัตโนมัติ:
     1. **Deploy Serialization:** ใช้ `flock` ป้องกันการรัน Deploy ซ้อนกัน
     2. **Isolated Build:** แตกไฟล์และคอมไพล์บน Linux Server ด้วยคำสั่ง `go build -trimpath`
     3. **Pre-Deploy Atomic Backup:** สั่งคำสั่ง `sqlite3 .backup` สำรอง Master DB และ Tenant DBs ทั้งหมดขณะเซิร์ฟเวอร์ยังทำงาน

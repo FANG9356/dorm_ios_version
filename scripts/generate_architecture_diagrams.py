@@ -992,7 +992,7 @@ def generate_interactive_html(svg_content):
 
 
 if __name__ == "__main__":
-    docs_dir = "/Volumes/FangB/dorm_project/docs"
+    docs_dir = "/Users/fang/dorm_project/docs"
     os.makedirs(docs_dir, exist_ok=True)
 
     drawio_path = os.path.join(docs_dir, "system_architecture.drawio")

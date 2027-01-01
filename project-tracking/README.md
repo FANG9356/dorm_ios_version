@@ -1,6 +1,8 @@
 # Project Tracking — DormiNetX
 
-อัปเดตล่าสุด: 17 พฤศจิกายน 2569
+อัปเดตล่าสุด: 1 มกราคม 2570 (Asia/Bangkok)
+
+> **Workspace หลักบนเครื่องพัฒนา:** `/Users/fang/dorm_project` (คัดลอกมาจาก `/Volumes/FangB/Main/dorm_project` เมื่อ 1 มกราคม 2570)
 
 โฟลเดอร์นี้คือจุดเริ่มต้นสำหรับผู้ที่จะรับช่วงพัฒนา ใช้ติดตามสถานะปัจจุบัน งานที่กำลังทำ งานถัดไป และหลักฐานที่ต้องมีก่อนเปลี่ยนสถานะ ห้ามถือว่า checkbox ที่ติ๊กแล้วเท่ากับผ่าน production หากยังไม่มีผลทดสอบหรือ UAT ตามเกณฑ์รับงาน
 
@@ -18,16 +20,16 @@
 
 เอกสารสถานะฉบับยาวอยู่ที่ [CURRENT_STATUS_2026-09-16.md](../docs/CURRENT_STATUS_2026-09-16.md) และหลักฐาน hardening/deployment อยู่ที่ [PRODUCTION_HARDENING_2026-09-10.md](../docs/PRODUCTION_HARDENING_2026-09-10.md)
 
-## สถานะย่อ
+## สถานะย่อ (ณ 1 มกราคม 2570 — Commit `48e1690`)
 
 | มิติ | สถานะล่าสุด | ความหมาย |
 | --- | ---: | --- |
-| ความครบของฟีเจอร์ | 100% | ระบบบัญชี, LIFF Tenant Portal, OCR fail-closed, แปลภาษา 100%, งานซ่อม E2E, และ UI Automation Target ผูกสมบูรณ์ |
-| Controlled pilot | 100% | ปิดการตรวจสอบระดับโค้ดและ automated verification ครบถ้วน พร้อมเปิดใช้งานจริง |
-| Engineering readiness | 100% | Unit tests, Integration tests, Race detector (0 race), Code vet 100%, Build-for-testing ผ่านฉลุย |
-| Release status | 100% (v1.0.0) | ระบบเสร็จสมบูรณ์พร้อมส่งมอบอย่างเป็นทางการ |
+| Code & Remediation | เสร็จแล้ว (`48e1690`) | ปิดงานแก้ไข Phase 1–4 และ Full Audit Remediation (`BE-CRIT-01..LOW-05`, `IOS-CRIT-01..LOW-02`), ปลดระวาง `ocr-bot`, เปิด Multi-Tenant Signup OTP, และล้าง runtime files ออกจาก Git tracking |
+| Automated Quality Gates | ผ่าน 100% | `go vet ./...`, `go test -count=1 ./...`, `go test -race ./handlers ./core` (0 race), `xcodebuild build` (0 warnings), `DormiNetXTests` (65/65 PASS), `DormiNetXUITests` (6/6 PASS) |
+| Production Deploy & Hardening | Deploy + Harden แล้ว | Live binary SHA-256 `544e8122...`, UFW ปิดพอร์ต `4283` ภายนอก, `dormitory-ocr.service` ปิดแล้ว, SQLite ทั้ง 4 ฐานข้อมูล (`dormitory.db`, `tenant_1/3/4.db`) ผ่าน `integrity_check = ok` และเป็น `WAL` mode |
+| Controlled Field UAT & Follow-ups | รอดำเนินการ | เหลือสลับ `dormitory.service` เป็น `User=dorminet` + เพิ่ม `.env` flags (`TRUST_CLOUDFLARE_PROXY`, `PUBLIC_BASE_URL`), แก้ Xcode signing ลง iPhone `F` เพื่อทำ Field UAT, และจัดการ Swap/Minecraft บน server |
 
-ระบบ DormiNetX เวอร์ชัน 1.0.0 ปิดงานพัฒนาและการทดสอบเชิงวิศวกรรมครบทุกด้าน ได้แก่ Financial Ledger, Media Lifecycle, Sync Protocol 2, OCR dual-engine, Backup manifest verification, UI Automation target integration (`DormiNetXUITests`), Maintenance E2E automated test suite (`maintenance_e2e_integration_test.go`), และการแก้ Data Race ใน Go Backend (`line_bot.go`) เรียบร้อยสมบูรณ์ 100%
+ระบบ DormiNetX ผ่านการปรับปรุงและตรวจสอบระดับวิศวกรรมครบทั้ง Backend (Go/SQLite), iOS (SwiftUI/SwiftData), และ Production Host Hardening แล้ว ดูรายละเอียดล่าสุดแบบครบถ้วนที่ [WORK_STATUS.md](WORK_STATUS.md) และรายการคงค้างที่ [PENDING_WORK.md](PENDING_WORK.md)
 
 ## กติกาการอัปเดต
 

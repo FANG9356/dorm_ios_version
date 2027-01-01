@@ -118,7 +118,7 @@ ssh -t fang@202.29.232.28 'bash /home/fang/dorminet_workspace/reset_test_env.sh 
 หากไม่ต้องการเปิด Xcode สามารถสั่งบิลด์และติดตั้งลงเครื่อง iPhone 11 ("F") ผ่าน Terminal Mac ได้โดยตรงด้วยคำสั่งนี้:
 
 ```bash
-cd /Volumes/FangB/dorm_project/DormAppSwift_Sources/DormiNetX
+cd /Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX
 
 DORMINETX_DERIVED_DATA="$(mktemp -d /tmp/dorminetx-derived.XXXXXX)"
 

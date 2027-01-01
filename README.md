@@ -286,13 +286,13 @@
 ├────────────────────────────────────────────────────────────────────────┤
 │  Layer               │ Tool / Command              │ Status            │
 ├──────────────────────┼─────────────────────────────┼───────────────────┤
-│  Backend Unit Tests  │ go test -count=1 ./...      │ PASS (100%)       │
-│  Backend Race Tests  │ go test -count=1 -race ...  │ PASS (0 Data Race)│
-│  Backend Code Vet    │ go vet ./...                │ PASS (0 Warnings) │
-│  Maintenance E2E     │ TestMaintenanceE2E (6 Flow) │ PASS (100%)       │
-│  iOS Unit & Safety   │ MaintenanceWorkflowTests    │ PASS (23/23)      │
-│  iOS UI Automation   │ DormiNetXUITests Target     │ Build Succeeded   │
-│  CI/CD Automation    │ GitHub Actions (ci.yml)     │ Configured        │
+│  Backend Unit Tests  │ go test -count=1 ./...          │ PASS (100%)       │
+│  Backend Race Tests  │ go test -race ./handlers ./core │ PASS (0 Data Race)│
+│  Backend Code Vet    │ go vet ./...                    │ PASS (0 Warnings) │
+│  Maintenance E2E     │ TestMaintenanceE2E (6 Flow)     │ PASS (100%)       │
+│  iOS Unit & Safety   │ DormiNetXTests                  │ PASS (65/65)      │
+│  iOS UI Automation   │ DormiNetXUITests (Mocked)       │ PASS (6/6)        │
+│  CI/CD Automation    │ GitHub Actions (ci.yml)         │ Configured        │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -308,10 +308,10 @@
 
 ## 7. โครงสร้างโปรเจกต์ (Project Directory Structure)
 
-ขนาดของ Source Code ทั้งระบบถูก Clean ให้มีความกะทัดรัดเพียง **~39.5 MB** ปราศจาก Build Artifacts และไฟล์ขยะ:
+ขนาดของ Source Code จริงทั้งระบบ (iOS + Backend ไม่รวม `uploads/` ในเครื่องและประวัติ `.git`) มีขนาดประมาณ **13 MB** (`DormAppSwift_Sources` `9.9 MB`, โค้ด Backend `~3 MB`):
 
 ```text
-/Volumes/FangB/dorm_project
+/Users/fang/dorm_project
 ├── DormAppSwift_Sources/
 │   └── DormiNetX/
 │       ├── DormiNetX.xcodeproj          # Xcode Project Configuration
@@ -334,8 +334,7 @@
 │   │   ├── line_snapshot.go             # LINE to iOS Snapshot Publisher
 │   │   └── maintenance_e2e_integration_test.go # Automated E2E Test Suite
 │   ├── utils/                           # Helper Utilities (PromptPay EMVCo, Slip Verification)
-│   ├── ocr-bot/                         # Python Microservice (Tesseract OCR Fallback)
-│   └── scripts/                         # สคริปต์ Safe Deploy และ Maintenance Tooling
+│   └── scripts/                         # สคริปต์ Safe Deploy, Host Hardening และ Monitoring
 │
 ├── docs/                                # เอกสารคู่มือ runbook และการดูแลระบบ
 └── project-tracking/                    # เอกสารติดตามสถานะและรายงานกิจกรรมแบบ Append-Only
@@ -378,4 +377,24 @@
    ```bash
    go test -v -run TestMaintenanceE2E ./handlers
    ```
+
+---
+
+## 9. สถานะความพร้อมและการเปลี่ยนแปลงล่าสุด (Latest Updates — 1 มกราคม 2570)
+
+สรุปการปรับปรุงสำคัญตั้งแต่รอบ Phase 1–4 จนถึงรอบ Audit Remediation ล่าสุด (Commit `48e1690`):
+
+- **Security & Multi-Tenant SaaS:**
+  - เปิดระบบสมัครหอพักสาธารณะแบบ 2-Step Email OTP (`POST /api/auth/register/request-otp` -> `POST /api/auth/register`) พร้อม persistent `auth_rate_limits`, `SIGNUP_INVITE_CODE`, `MAX_TENANTS` และ idle-grace eviction สำหรับ Tenant DB pool
+  - บังคับ `RequestTenantDB` แบบ fail-closed (`403`), แยก RBAC (`IsServicesRole` vs `IsOperationalRole`), เพิ่ม security headers + `CORS_ALLOWED_ORIGINS`, และปิดการเข้าถึงพอร์ต `4283` ตรงจากภายนอกด้วย `LISTEN_HOST=127.0.0.1` + UFW
+- **Slip Verification & OCR Decommission:**
+  - ปลดระวาง Python `ocr-bot` (`dormitory-ocr.service`) ถาวร ใช้ SlipOK/EasySlip (`utils/slip_verification.go`) เป็นตัวตรวจสลิปอัตโนมัติเพียงตัวเดียวแบบ fail-closed เมื่อยังไม่ได้ตั้งค่าบัญชีรับโอน
+- **Sync, Financial Ledger & LINE Integration:**
+  - แก้ลำดับเวลา UTC `last_updated`, เพิ่ม `publishLineChanges` + `EnqueueMaintenanceStatusNotification`, สร้าง PromptPay QR PNG ภายในเครื่องเสิร์ฟผ่าน `/line-qr` ที่ลงนาม HMAC (เลิกพึ่งพา `api.qrserver.com`), และรองรับ `external_id` บน `/api/payments/{void,refund,adjust}`
+- **iOS Application & Automated Tests:**
+  - แยก Guest Container (`AccountScopedStore`), รักษา `checkpoint.pending` หลัง legacy migration, แยก `InvoiceGenerator`, เพิ่ม `ForcePasswordChangeSheet` และ `SignupOTPVerificationSheet`, ย้าย `RoomMediaPipeline` ออกจาก `@MainActor`, เติมคำแปล `Localizable.xcstrings` ครบ, เพิ่ม `DormiNetX.entitlements` และ `UITestHarness` (`-UITesting`)
+  - ผ่าน Automated Quality Gates ครบ: `go vet`, `go test -count=1 ./...`, `go test -race ./handlers ./core` (0 race), `xcodebuild build` (0 warnings), `DormiNetXTests` (**65/65 PASS**), และ `DormiNetXUITests` (**6/6 PASS**)
+- **Production Deployment & Local Workspace:**
+  - Deploy ขึ้น `https://dorminet.studio` แล้ว (Binary SHA-256 `544e8122cd0bc1d7073d19941f74f10e038a20d54c9d7c1ebf28174ec6e81397`), รัน `harden_production_host.sh` แล้ว (UFW active, SQLite ทั้ง 4 ไฟล์ผ่าน `integrity_check = ok` และเป็น `WAL` mode)
+  - ย้าย Workspace หลักบนเครื่องพัฒนามาที่ `/Users/fang/dorm_project` เรียบร้อยแล้ว (ดูรายละเอียดงานคงค้างและ Field UAT ได้ที่ [project-tracking/WORK_STATUS.md](project-tracking/WORK_STATUS.md) และ [project-tracking/PENDING_WORK.md](project-tracking/PENDING_WORK.md))
 

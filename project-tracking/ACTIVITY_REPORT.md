@@ -474,3 +474,35 @@
 - **Next Operator Steps (Interactive `sudo` via `ssh -t` on `fang@202.29.232.28`):**
   1. Run `/home/fang/dorminet_workspace/harden_production_host.sh` (UFW lockdown of port 4283, `dorminet` non-root user, decommission `dormitory-ocr.service`, WAL conversion).
   2. Run `/home/fang/dorminet_workspace/deploy_flex_safe_remote.sh` to build, verify, and deploy the new backend binary with automatic rollback.
+
+## 2027-01-01 12:55 (+07:00) | ตรวจสอบขนาดพื้นที่โปรเจกต์ (Read-Only Disk Usage Check)
+
+- **คำขอ:** ตรวจสอบพื้นที่โปรเจกต์ของแอปพลิเคชันว่ามีขนาดเท่าไหร่ (`/Volumes/FangB/Main/dorm_project`)
+- **การดำเนินการ (Read-Only):** ตรวจวัดขนาดด้วย `du -sh` ทั้งโฟลเดอร์โปรเจกต์, แยกตามโฟลเดอร์ย่อย (iOS / Backend / Git) และแคช Xcode DerivedData บนเครื่อง Mac
+- **ผลลัพธ์:**
+  - ขนาดรวมทั้งโปรเจกต์ (`/Volumes/FangB/Main/dorm_project`): `472M`
+  - โค้ดแอป iOS (`DormAppSwift_Sources/`): `9.9M` (`DormiNetX` `9.6M`, `DormiNetX.xcodeproj` `188K`, `DormiNetXTests` `108K`, `DormiNetXUITests` `24K`)
+  - โค้ด Backend (`backend-dorm/`): `30M` (เป็นไฟล์อัปโหลดในเครื่อง `uploads/` ที่ไม่ถูก track ใน Git `27M`, โค้ดและไฟล์ build จริงประมาณ `3M`)
+  - ประวัติ Git (`.git/`): `431M` (ประมาณ 91% ของทั้งหมด จากไฟล์สื่อ/อัปโหลดใน commit เก่าก่อนถูกนำออกจาก Git tracking)
+  - แคชบิวด์ภายนอกโปรเจกต์ (`~/Library/Developer/Xcode/DerivedData/DormiNetX-haxhehkafixcrfaczoidwfjkqfgt`): `182M`
+- **สถานะไฟล์โค้ด:** ไม่มีการแก้ไขโค้ดหรือลบไฟล์ (Read-Only check)
+
+## 2027-01-01 12:56 (+07:00) | คัดลอกโปรเจกต์จาก FangB มาที่ดิสก์หลักของเครื่อง Mac
+
+- **คำขอ:** ย้ายโปรเจกต์จาก `/Volumes/FangB/Main/dorm_project` มาไว้บนเครื่องหลัก (`/Users/fang/dorm_project`) โดยคงสำเนาเดิมไว้บน FangB
+- **การดำเนินการ:**
+  - คัดลอกทั้งโปรเจกต์ด้วย `rsync -a /Volumes/FangB/Main/dorm_project/ /Users/fang/dorm_project/`
+  - ตรวจสอบขนาดโฟลเดอร์, จำนวนไฟล์ระดับบน, `git rev-parse HEAD` และ `git status --short` บนปลายทางใหม่
+- **ผลลัพธ์:** คัดลอกสำเร็จและสมบูรณ์ (ต้นทางบน `/Volumes/FangB/Main/dorm_project` ยังคงอยู่ครบถ้วน)
+
+## 2027-01-01 12:58 (+07:00) | อัปเดตเอกสารทั้งหมดให้ตรงกับตำแหน่งเครื่องหลักและสถานะการแก้ไขล่าสุด
+
+- **คำขอ:** อัปเดต path โปรเจกต์ในเอกสารทั้งหมดเป็น `/Users/fang/dorm_project` และสรุปรายการที่โปรเจกต์ได้แก้ไขไปจากสถานะล่าสุดลงเอกสาร
+- **ไฟล์ที่อัปเดต:**
+  - `AGENTS.md`: เปลี่ยน Workspace หลักฝั่ง Local Mac เป็น `/Users/fang/dorm_project/`
+  - `README.md`: อัปเดต path, ลบ `ocr-bot/` ออกจากผังโครงสร้าง, อัปเดตตาราง QA (`DormiNetXTests` 65/65, `DormiNetXUITests` 6/6) และเพิ่มหัวข้อที่ 9 สรุปการแก้ไขล่าสุดถึง Commit `48e1690` + Production Deploy `544e8122...`
+  - `project-tracking/README.md`: อัปเดตวันที่, ตำแหน่ง Workspace, สถานะย่อหลังผ่าน Gate 1 & Gate 2 และ Production Deploy/Hardening
+  - `project-tracking/WORK_STATUS.md`: อัปเดตสถานะทุกโมดูล, ผล Automated Gates 100%, หลักฐาน Production Server (`544e8122...`, UFW active, OCR decommissioned, 4 SQLite DBs `ok`/`wal`), และรายการ Follow-up
+  - `project-tracking/PENDING_WORK.md`: ย้ายงานที่ปิดแล้วทั้งหมดไปหัวข้อปิดแล้วในรอบนี้ เหลือเฉพาะรายการ Follow-up จริง (`User=dorminet` + `.env` flags, Swap/Minecraft, Xcode signing/Field UAT, Secret rotation, restore drill)
+  - `docs/DEVELOPMENT_OPERATIONS_RUNBOOK.md`, `docs/RESET_TEST_ENVIRONMENT_GUIDE.md`, `docs/TECHNOLOGY_STACK_AND_DECISIONS.md`, และ `scripts/generate_architecture_diagrams.py`: อัปเดต path จาก `/Volumes/FangB/...` เป็น `/Users/fang/dorm_project`
+- **การตรวจสอบ:** ตรวจ `git status --short` และ `grep` หา path เก่าคงค้างในเอกสารหลัก

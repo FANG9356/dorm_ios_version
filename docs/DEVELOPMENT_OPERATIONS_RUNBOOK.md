@@ -1,6 +1,6 @@
 # คู่มือเข้า Server, รัน Backend และ Build แอป DormiNetX
 
-อัปเดตล่าสุด: 31 ธันวาคม 2569 (Asia/Bangkok)
+อัปเดตล่าสุด: 1 มกราคม 2570 (Asia/Bangkok)
 
 เอกสารนี้เป็น runbook สำหรับ Terminal/Agent ตัวใหม่ให้ทำงานต่อได้โดยไม่ต้องเดาเส้นทาง ระบบนี้มี production data จริง ทุกขั้นที่เปลี่ยน server, database หรือแอปบนอุปกรณ์ต้องบันทึกใน `project-tracking/ACTIVITY_REPORT.md`
 
@@ -8,7 +8,7 @@
 
 | รายการ | ค่า |
 | --- | --- |
-| Workspace บนเครื่องพัฒนา | `/Volumes/FangB/Main/dorm_project` (symlink ที่ `/Volumes/FangB/dorm_project`) |
+| Workspace บนเครื่องพัฒนา | `/Users/fang/dorm_project` (คัดลอกมาจาก `/Users/fang/dorm_project` เมื่อ 1 ม.ค. 2570) |
 | Git branch หลัก | `main` |
 | Git remote | `git@github.com:FANG9356/dorm_ios_version.git` |
 | Production API | `https://dorminet.studio` |
@@ -39,7 +39,7 @@
 ## 2. เริ่มงานจาก Terminal ใหม่
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project
+cd /Users/fang/dorm_project
 git branch --show-current
 git status --short
 curl --fail --silent --show-error https://dorminet.studio/api/system/ping
@@ -89,7 +89,7 @@ curl --fail --silent --show-error https://dorminet.studio/api/system/ping
 ## 4. รันและทดสอบ Backend ในเครื่อง
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project/backend-dorm
+cd /Users/fang/dorm_project/backend-dorm
 go vet ./...
 go test -count=1 ./...
 go test -count=1 -race ./handlers
@@ -99,7 +99,7 @@ bash -n scripts/*.sh
 การรัน backend local ให้คัดลอก `backend-dorm/.env.example` เป็น `backend-dorm/.env` บนเครื่องพัฒนาและห้าม commit ไฟล์ `.env`:
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project/backend-dorm
+cd /Users/fang/dorm_project/backend-dorm
 go run .
 ```
 
@@ -117,7 +117,7 @@ go run .
 ### 5.1 ส่งสคริปต์ Hardening และ Service Unit ไปยัง Workspace บน Server
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project
+cd /Users/fang/dorm_project
 scp backend-dorm/scripts/harden_production_host.sh fang@202.29.232.28:/home/fang/dorminet_workspace/harden_production_host.sh
 scp backend-dorm/dormitory.service fang@202.29.232.28:/home/fang/dorminet_workspace/dormitory.service
 ```
@@ -161,7 +161,7 @@ ssh -t fang@202.29.232.28 \
 ### 5.4 Preflight และสร้าง Source Archive บนเครื่องพัฒนา
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project
+cd /Users/fang/dorm_project
 git status --short
 cd backend-dorm
 go vet ./...
@@ -175,7 +175,7 @@ curl --fail --silent --show-error https://dorminet.studio/api/system/ping
 สร้าง archive ที่ตัด runtime data, `.env`, `.exp`, และ `ocr-bot` ออกทั้งหมด:
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project
+cd /Users/fang/dorm_project
 DORMINETX_DEPLOY_TMP="$(mktemp -d /tmp/dorminetx-deploy.XXXXXX)"
 COPYFILE_DISABLE=1 tar -czf "$DORMINETX_DEPLOY_TMP/dorminet-backend.tar.gz" \
   --exclude='.git' \
@@ -208,7 +208,7 @@ fi
 ### 5.5 Safe Deploy Backend (`deploy_flex_safe_remote.sh`)
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project
+cd /Users/fang/dorm_project
 scp "$DORMINETX_DEPLOY_TMP/dorminet-backend.tar.gz" fang@202.29.232.28:/home/fang/dorminet_workspace/dorminet-flex-source.tar.gz
 scp backend-dorm/scripts/deploy_flex_safe_remote.sh fang@202.29.232.28:/home/fang/dorminet_workspace/deploy_flex_safe_remote.sh
 ssh -t fang@202.29.232.28 'chmod +x /home/fang/dorminet_workspace/deploy_flex_safe_remote.sh && /home/fang/dorminet_workspace/deploy_flex_safe_remote.sh'
@@ -254,7 +254,7 @@ ssh -t fang@202.29.232.28 'sudo systemctl is-active dormitory.service && (system
 ### เปิดใน Xcode
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project
+cd /Users/fang/dorm_project
 open DormAppSwift_Sources/DormiNetX/DormiNetX.xcodeproj
 ```
 
@@ -280,7 +280,7 @@ xcrun devicectl list devices
 ### Build และ Build-for-Testing สำหรับ Simulator
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project/DormAppSwift_Sources/DormiNetX
+cd /Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX
 xcodebuild build \
   -project DormiNetX.xcodeproj \
   -scheme DormiNetX \
@@ -301,7 +301,7 @@ xcodebuild build-for-testing \
 - **`DormiNetXTests`** (ใช้ default Simulator signing เพื่อให้ `CredentialStoreTests` เข้าถึง Keychain ได้ และครอบคลุม `CoreDataSafetyTests` กับ `RemediationTests`):
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project/DormAppSwift_Sources/DormiNetX
+cd /Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX
 xcodebuild test \
   -project DormiNetX.xcodeproj \
   -scheme DormiNetX \
@@ -313,7 +313,7 @@ xcodebuild test \
 - **`DormiNetXUITests`** (ใช้ `-UITesting` และ `-UITestAuthenticated` ผ่าน `UITestHarness` + `UITestMockURLProtocol` + in-memory SwiftData/credentials โดยไม่ยิง production API):
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project/DormAppSwift_Sources/DormiNetX
+cd /Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX
 xcodebuild test \
   -project DormiNetX.xcodeproj \
   -scheme DormiNetX \
@@ -327,7 +327,7 @@ xcodebuild test \
 ปลดล็อก iPhone, เชื่อมต่อ/จับคู่เครื่อง และยืนยันว่า `xcrun devicectl list devices` แสดง `available` ก่อน:
 
 ```bash
-cd /Volumes/FangB/Main/dorm_project/DormAppSwift_Sources/DormiNetX
+cd /Users/fang/dorm_project/DormAppSwift_Sources/DormiNetX
 DORMINETX_DERIVED_DATA="$(mktemp -d /tmp/dorminetx-derived.XXXXXX)"
 xcodebuild build \
   -project DormiNetX.xcodeproj \
