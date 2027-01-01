@@ -173,4 +173,39 @@ func TestMessagesAPIThreadsReplyAndRead(t *testing.T) {
 	if !threadResp.Messages[0].IsRead {
 		t.Fatal("expected resident message to be marked read after admin reply")
 	}
+
+	// 4. POST /api/messages/clear removes conversation messages
+	clearBody, _ := json.Marshal(map[string]string{"line_user_id": "U_RESIDENT_104"})
+	clearReq := withAdminContext(httptest.NewRequest(http.MethodPost, "/api/messages/clear", bytes.NewReader(clearBody)), 9902)
+	clearRec := httptest.NewRecorder()
+	messagesClearHandler(master)(clearRec, clearReq)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/messages/clear status=%d body=%s", clearRec.Code, clearRec.Body.String())
+	}
+
+	threadsAfterClear, _, err := queryResidentThreads(tenantDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(threadsAfterClear) != 0 {
+		t.Fatalf("expected 0 threads after clear, got %d", len(threadsAfterClear))
+	}
+
+	// 5. Moved-out residents are excluded from active threads
+	_, err = tenantDB.Exec(`INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, is_submitted, created_at) VALUES
+		(10, '104', 'U_RESIDENT_104', 'resident', 'นายภคพล สุขมี', 'สอบถามเพิ่มเติมครับ', 0, 1, '2027-01-01T12:05:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tenantDB.Exec(`UPDATE users SET status = 'ย้ายออกแล้ว' WHERE user_id = 10`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	threadsMovedOut, _, err := queryResidentThreads(tenantDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(threadsMovedOut) != 0 {
+		t.Fatalf("expected moved-out resident thread to disappear, got %d", len(threadsMovedOut))
+	}
 }

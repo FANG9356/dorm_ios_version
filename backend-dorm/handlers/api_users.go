@@ -390,6 +390,7 @@ func SetupUserRoutes(masterDB *sql.DB) {
 				return
 			}
 			_, err = tx.Exec("UPDATE users SET status = 'ย้ายออกแล้ว', line_user_id = '', bot_state = 'none' WHERE user_id = ?", req.UserID)
+			_, _ = tx.Exec("DELETE FROM resident_messages WHERE user_id = ?", req.UserID)
 			if err != nil {
 				http.Error(w, "อัปเดตสถานะลูกบ้านไม่สำเร็จ", http.StatusInternalServerError)
 				return

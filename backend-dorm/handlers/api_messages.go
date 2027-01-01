@@ -40,6 +40,7 @@ func SetupMessageRoutes(master, db *sql.DB) {
 	http.HandleFunc("/api/messages", messagesGetHandler(master))
 	http.HandleFunc("/api/messages/reply", messagesReplyHandler(master))
 	http.HandleFunc("/api/messages/read", messagesReadHandler(master))
+	http.HandleFunc("/api/messages/clear", messagesClearHandler(master))
 }
 
 func messagesGetHandler(master *sql.DB) http.HandlerFunc {
@@ -229,6 +230,51 @@ func messagesReadHandler(master *sql.DB) http.HandlerFunc {
 	}
 }
 
+func messagesClearHandler(master *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		utils.EnableCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+			http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		if !IsOperationalRole(r) {
+			http.Error(w, `{"error":"Forbidden: insufficient permissions"}`, http.StatusForbidden)
+			return
+		}
+		tenantDB, err := RequestTenantDB(r, master)
+		if err != nil {
+			http.Error(w, `{"error":"Tenant scope unavailable"}`, http.StatusForbidden)
+			return
+		}
+
+		lineUserID := strings.TrimSpace(r.URL.Query().Get("line_user_id"))
+		if lineUserID == "" && r.Body != nil {
+			var payload struct {
+				LineUserID string `json:"line_user_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
+				lineUserID = strings.TrimSpace(payload.LineUserID)
+			}
+		}
+		if lineUserID == "" {
+			http.Error(w, `{"error":"line_user_id is required"}`, http.StatusBadRequest)
+			return
+		}
+
+		if _, err := tenantDB.Exec("DELETE FROM resident_messages WHERE line_user_id = ?", lineUserID); err != nil {
+			http.Error(w, `{"error":"Failed to clear messages"}`, http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	}
+}
+
 func resolveAdminDisplayName(master *sql.DB, r *http.Request) string {
 	if master != nil {
 		if adminID, ok := r.Context().Value("admin_id").(int); ok && adminID > 0 {
@@ -293,7 +339,7 @@ func queryResidentThreads(db *sql.DB) ([]ResidentMessageThread, int, error) {
 			WHERE COALESCE(is_submitted, 1) = 1
 			GROUP BY line_user_id
 		) latest ON latest.max_id = m.id
-		LEFT JOIN users u ON u.line_user_id = m.line_user_id
+		INNER JOIN users u ON u.line_user_id = m.line_user_id AND COALESCE(u.status, '') != 'ย้ายออกแล้ว'
 		ORDER BY m.id DESC
 	`)
 	if err != nil {

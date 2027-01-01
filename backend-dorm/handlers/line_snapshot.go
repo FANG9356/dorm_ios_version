@@ -407,9 +407,12 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 		if tenant.Status == "กำลังพักอาศัย" || tenant.Status == "จอง" {
 			_, _ = tx.Exec(`UPDATE users SET status = 'ย้ายออกแล้ว' WHERE room_number = ? AND external_id != ? AND status IN ('กำลังพักอาศัย', 'จอง')`,
 				tenant.RoomNumber, tenant.ID)
-		} else if tenant.Status == "ย้ายออกแล้ว" && master != nil {
-			_, _ = master.Exec(`UPDATE line_links SET status = 'unlinked', updated_at = ? WHERE account_id = ? AND tenant_id = ? AND status = 'linked'`,
-				canonicalUTCTimestamp(), accountID, tenant.ID)
+		} else if tenant.Status == "ย้ายออกแล้ว" {
+			_, _ = tx.Exec(`DELETE FROM resident_messages WHERE user_id = ?`, userID)
+			if master != nil {
+				_, _ = master.Exec(`UPDATE line_links SET status = 'unlinked', updated_at = ? WHERE account_id = ? AND tenant_id = ? AND status = 'linked'`,
+					canonicalUTCTimestamp(), accountID, tenant.ID)
+			}
 		}
 		fullName := strings.TrimSpace(tenant.Prefix + tenant.FirstName + " " + tenant.LastName)
 		bookingSlips, _ := json.Marshal(tenant.BookingSlips)
@@ -456,6 +459,7 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 	}
 	rows.Close()
 	for _, id := range staleTenantIDs {
+		_, _ = tx.Exec(`DELETE FROM resident_messages WHERE user_id IN (SELECT user_id FROM users WHERE external_id = ?)`, id)
 		if _, err := tx.Exec(`UPDATE users SET status = 'ย้ายออกแล้ว', line_user_id = '', bot_state = 'none' WHERE external_id = ?`, id); err != nil {
 			return err
 		}

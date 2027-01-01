@@ -206,6 +206,8 @@ private struct ResidentChatSheet: View {
     @State private var draftText: String = ""
     @State private var isLoading: Bool = true
     @State private var isSending: Bool = false
+    @State private var isClearing: Bool = false
+    @State private var showClearConfirmation: Bool = false
     @State private var errorMessage: String?
 
     private let pollTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
@@ -306,12 +308,30 @@ private struct ResidentChatSheet: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .destructive) {
+                        showClearConfirmation = true
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.red)
+                    }
+                    .disabled(isClearing || messages.isEmpty)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("ปิด") {
                         dismiss()
                     }
                     .font(.custom("SukhumvitSet-Bold", size: 14))
                 }
+            }
+            .alert("เคลียร์แชทห้อง \(thread.roomNumber)", isPresented: $showClearConfirmation) {
+                Button("ยกเลิก", role: .cancel) {}
+                Button("เคลียร์แชท", role: .destructive) {
+                    Task { await clearConversation() }
+                }
+            } message: {
+                Text("ข้อความทั้งหมดในการสนทนานี้จะถูกลบออกจากระบบ")
             }
         }
         .task {
@@ -351,6 +371,20 @@ private struct ResidentChatSheet: View {
             messages.append(sent)
             draftText = ""
             errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func clearConversation() async {
+        guard !isClearing else { return }
+        isClearing = true
+        defer { isClearing = false }
+        do {
+            try await APIService.shared.clearMessages(lineUserID: thread.lineUserID)
+            messages.removeAll()
+            dismiss()
         } catch {
             errorMessage = error.localizedDescription
         }

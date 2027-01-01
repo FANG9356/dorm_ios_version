@@ -919,6 +919,27 @@ class APIService {
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["line_user_id": lineUserID])
         _ = try? await performDataRequest(request)
     }
+
+    func clearMessages(lineUserID: String) async throws {
+        guard let token = authToken, !token.isEmpty else {
+            throw NSError(domain: "APIError", code: 401, userInfo: [NSLocalizedDescriptionKey: "No auth token"])
+        }
+        guard let url = URL(string: "\(baseURL)/messages/clear") else {
+            throw NSError(domain: "APIError", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid URL"])
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["line_user_id": lineUserID])
+        let (data, response) = try await performDataRequest(request)
+        if response.statusCode != 200 {
+            handleUnauthorizedIfNeeded(statusCode: response.statusCode, url: url)
+            let messageText = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+                ?? "Server error (\(response.statusCode))"
+            throw NSError(domain: "APIError", code: response.statusCode, userInfo: [NSLocalizedDescriptionKey: messageText])
+        }
+    }
 }
 
 // MARK: - Models
