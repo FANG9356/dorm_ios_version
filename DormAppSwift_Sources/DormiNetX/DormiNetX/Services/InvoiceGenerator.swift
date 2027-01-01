@@ -6,17 +6,20 @@ enum InvoiceGenerator {
         let payment = Payment(month: month)
         let rent = roomType?.price ?? 0
         let isBooking = user.status == "จอง"
+        let waterFee = isBooking ? 0 : max(0, roomType?.waterFee ?? 0)
+        let electricFee = isBooking ? 0 : max(0, roomType?.electricFee ?? 0)
+        let commonFee = isBooking ? 0 : max(0, roomType?.commonFee ?? 0)
         let moveInMonth = BillingCycle.normalizedMonthKey(String(user.moveInDate.prefix(7))) ?? ""
         let isMoveInMonth = month == moveInMonth
-        let amount = PaymentAmounts.sum(isBooking ? [user.deposit] : [rent, isMoveInMonth ? user.deposit : 0])
+        let amount = PaymentAmounts.sum(isBooking ? [user.deposit] : [rent, waterFee, electricFee, commonFee, isMoveInMonth ? user.deposit : 0])
 
         payment.userId = stableLocalUserID(for: user)
         payment.roomNumber = user.roomNumber
         payment.rentFee = isBooking ? 0 : rent
         payment.depositFee = (isBooking || isMoveInMonth) ? user.deposit : 0
-        payment.waterFee = 0
-        payment.electricFee = 0
-        payment.commonFee = 0
+        payment.waterFee = waterFee
+        payment.electricFee = electricFee
+        payment.commonFee = commonFee
         payment.lateFee = 0
         payment.applianceFee = 0
         payment.amount = amount

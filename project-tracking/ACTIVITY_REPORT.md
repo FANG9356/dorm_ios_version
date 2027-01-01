@@ -623,3 +623,36 @@
   - `DormiNetXTests` (`iPhone 17` / `iOS 27.2`): **68/68 PASS** (`0 failures`)
   - `DormiNetXUITests` (`iPhone 17` / `iOS 27.2`): **6/6 PASS** (`0 failures`)
   - Physical iPhone `F` (`00008030-001C65A134C0A02E`): เชื่อมต่ออยู่ — Build, Sign, Install ทับ (ไม่ล้างข้อมูลเดิม) และ Launch ลง iPhone F สำเร็จ (exit 0)
+
+## 2027-01-01 14:26 (+07:00) | ตรวจสอบหลัง Production Safe Deploy (Commit `efc0b96`)
+
+- **การดำเนินการ:** ตรวจสอบสถานะ Production Host (`202.29.232.28` / `https://dorminet.studio`) แบบ read-only หลังผู้ดูแลรัน `deploy_flex_safe_remote.sh`
+- **ผลลัพธ์:**
+  - **Git Commit ที่ Deploy:** `efc0b96` (`origin/main`)
+  - **Live Binary SHA-256:** `544e8122cd0bc1d7073d19941f74f10e038a20d54c9d7c1ebf28174ec6e81397`
+  - **Backup ล่าสุด:** `/home/fang/dorminet_workspace/backups/20261231-232446-pre-flex-ui`
+  - **Service:** `dormitory.service` = `active`, `User=dorminet`
+  - **Local Health (`127.0.0.1:4283`):** `{"status":"online"}`
+  - **Database Integrity & WAL:** `DB=dormitory.db INTEGRITY=ok JOURNAL=wal; DB=tenant_1.db INTEGRITY= JOURNAL=; DB=tenant_3.db INTEGRITY= JOURNAL=; DB=tenant_4.db INTEGRITY= JOURNAL=`
+
+## 2027-01-01 14:31 (+07:00) | ตรวจสอบตำแหน่งไฟล์ระบบหลังบ้านและฐานข้อมูลบน Production (Read-Only)
+
+- **คำขอ:** ตรวจสอบว่าไฟล์ระบบหลังบ้านและฐานข้อมูลบนเซิร์ฟเวอร์ (`202.29.232.28`) จัดเก็บไว้ที่ใด
+- **ผลตรวจล่าสุด:**
+  - `/opt/dormitory/server_debian` SHA-256: `75d1d910dd0adff1792d075866945ff0530ba568ebcf2bcf807b4a0d9f8ae74b` (อัปเดตล่าสุดรอบ `23:28 -0800` / `14:28 +07:00`)
+  - `dormitory.service`: `active` (`User=dorminet`)
+  - Master DB: `/opt/dormitory/dormitory.db`, Tenant DBs: `/opt/dormitory/dorm_data/tenant_*.db`
+
+## 2027-01-01 14:52 (+07:00) | แก้แอปเด้งหน้าแก้บิล (`Payment.slipPathArray`) และรวมค่าน้ำ/ไฟ/ส่วนกลางในบิลอัตโนมัติ
+
+- **คำขอ:**
+  1. แก้อาการเปิดหน้าแก้ไขบิลแล้วแอปเด้ง (`Payment.slipPathArray.getter` / `NSSecureUnarchiveFromData`)
+  2. รวมค่าน้ำ/ค่าไฟ/ค่าส่วนกลางจากประเภทห้องเป็นค่าเริ่มต้นในบิลอัตโนมัติ (`InvoiceGenerator` และตอนย้ายเข้า)
+- **การแก้ไข:**
+  - `DormiNetX/Models/Payment.swift`: กำหนดค่าเริ่มต้น `var slipPathArray: [String]? = []`
+  - `DormiNetX/DormApp.swift`: เพิ่ม `AccountScopedStore.sanitizeLegacyPaymentSlipArrays(at:)` ซ่อมคอลัมน์ `ZPAYMENT.ZSLIPPATHARRAY` ที่เป็น `NULL` หรือรูปแบบเก่าที่ไม่ตรง `NSSecureUnarchiveFromData` ก่อนเปิด `ModelContainer` (พร้อมกู้คืนสลิปจาก `ZSLIPPATH` หรือ legacy blob โดยไม่ล้างข้อมูลเดิม)
+  - `DormiNetX/Services/InvoiceGenerator.swift` & `DormiNetX/Views/TenantsTabView.swift`: ดึง `waterFee`, `electricFee`, `commonFee` จาก `RoomType` มารวมเป็นค่าเริ่มต้นในบิลรายเดือนอัตโนมัติ (ยกเว้นสถานะ `"จอง"`)
+  - `DormiNetXTests/PaymentStoreMigrationTests.swift` & `RemediationTests.swift`: เพิ่ม unit tests ทดสอบทั้งการซ่อม `ZSLIPPATHARRAY` และการคำนวณค่าน้ำ/ไฟ/ส่วนกลางอัตโนมัติ
+- **ผลการทดสอบ:**
+  - `DormiNetXTests` (`iPhone 17` / `iOS 27.2`): **69/69 PASS** (`0 failures`)
+  - iPhone `F` (`00008030-001C65A134C0A02E`): Build, Sign, Install ทับ (ไม่ล้างข้อมูลเดิม) และ Launch ลง iPhone F สำเร็จ (exit 0)

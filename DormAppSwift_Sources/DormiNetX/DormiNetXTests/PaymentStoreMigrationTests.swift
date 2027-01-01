@@ -1,5 +1,6 @@
 import XCTest
 import SwiftData
+import SQLite3
 @testable import DormiNetX
 
 @MainActor
@@ -35,6 +36,55 @@ final class PaymentStoreMigrationTests: XCTestCase {
         XCTAssertEqual(payment.paidAmount, 500.25)
         XCTAssertEqual(payment.slipPathArray, ["original-slip.jpg"])
         XCTAssertEqual(PaymentAmounts.unallocated(in: payment), 75)
+    }
+
+    func testSanitizeLegacyPaymentSlipArraysRepairsNullAndCorruptBlobs() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("legacy_slip.store")
+
+        let id1 = UUID()
+        let id2 = UUID()
+        try autoreleasepool {
+            let schema = AccountScopedStore.schema
+            let config = ModelConfiguration("sanitize", schema: schema, url: url, cloudKitDatabase: .none)
+            let container = try ModelContainer(for: schema, configurations: [config])
+            let p1 = Payment(month: "2027-01", amount: 1000)
+            p1.id = id1
+            p1.slipPath = "fallback1.jpg"
+            let p2 = Payment(month: "2027-01", amount: 2000)
+            p2.id = id2
+            container.mainContext.insert(p1)
+            container.mainContext.insert(p2)
+            try container.mainContext.save()
+        }
+
+        // Corrupt row 1 with NULL and row 2 with legacy binary plist blob
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        sqlite3_exec(db, "UPDATE ZPAYMENT SET ZSLIPPATHARRAY = NULL WHERE Z_PK = 1;", nil, nil, nil)
+        let plistData = try PropertyListSerialization.data(fromPropertyList: ["legacy-bplist.jpg"], format: .binary, options: 0)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "UPDATE ZPAYMENT SET ZSLIPPATHARRAY = ? WHERE Z_PK = 2;", -1, &stmt, nil), SQLITE_OK)
+        _ = plistData.withUnsafeBytes { ptr in
+            sqlite3_bind_blob(stmt, 1, ptr.baseAddress, Int32(plistData.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+        sqlite3_finalize(stmt)
+        sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+
+        AccountScopedStore.sanitizeLegacyPaymentSlipArrays(at: url)
+
+        let schema = AccountScopedStore.schema
+        let config = ModelConfiguration("sanitize", schema: schema, url: url, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let fetched = try container.mainContext.fetch(FetchDescriptor<Payment>())
+        let r1 = try XCTUnwrap(fetched.first { $0.id == id1 })
+        let r2 = try XCTUnwrap(fetched.first { $0.id == id2 })
+        XCTAssertEqual(r1.slipPathArray, ["fallback1.jpg"])
+        XCTAssertEqual(r2.slipPathArray, ["legacy-bplist.jpg"])
     }
 }
 

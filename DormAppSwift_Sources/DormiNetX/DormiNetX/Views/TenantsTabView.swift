@@ -1570,16 +1570,19 @@ struct TenantFormSheet: View {
         let type = roomTypes.first { clean($0.name) == clean(room.roomType) }
         let firstMonthRent = type?.price ?? 0
         let isBooking = user.status == "จอง"
-        let amountDue = PaymentAmounts.sum(isBooking ? [user.deposit] : [firstMonthRent, user.deposit])
+        let waterFee = isBooking ? 0 : max(0, type?.waterFee ?? 0)
+        let electricFee = isBooking ? 0 : max(0, type?.electricFee ?? 0)
+        let commonFee = isBooking ? 0 : max(0, type?.commonFee ?? 0)
+        let amountDue = PaymentAmounts.sum(isBooking ? [user.deposit] : [firstMonthRent, waterFee, electricFee, commonFee, user.deposit])
         let channelText = paymentChannelText(user.paymentChannel)
         payment.userId = userID
         payment.roomNumber = user.roomNumber
         payment.month = month
         payment.rentFee = isBooking ? 0 : firstMonthRent
         payment.depositFee = user.deposit
-        payment.waterFee = 0
-        payment.electricFee = 0
-        payment.commonFee = 0
+        payment.waterFee = waterFee
+        payment.electricFee = electricFee
+        payment.commonFee = commonFee
         payment.lateFee = 0
         payment.applianceFee = 0
         payment.amount = amountDue

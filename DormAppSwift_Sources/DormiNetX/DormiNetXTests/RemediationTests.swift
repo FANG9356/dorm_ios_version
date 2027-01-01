@@ -85,6 +85,17 @@ final class RemediationTests: XCTestCase {
         XCTAssertEqual(nextMonthInvoice.depositFee, 0)
         XCTAssertEqual(nextMonthInvoice.amount, 3500)
         XCTAssertEqual(nextMonthInvoice.dueDate, BillingCycle.dueDateKey(month: "2026-11", moveInDate: "2026-10-15"))
+
+        let flatFeeType = RoomType(name: "Flat", price: 3000)
+        flatFeeType.waterFee = 150
+        flatFeeType.electricFee = 500
+        flatFeeType.commonFee = 200
+        let flatInvoice = InvoiceGenerator.buildPayment(for: moveInUser, month: "2026-11", roomType: flatFeeType)
+        XCTAssertEqual(flatInvoice.rentFee, 3000)
+        XCTAssertEqual(flatInvoice.waterFee, 150)
+        XCTAssertEqual(flatInvoice.electricFee, 500)
+        XCTAssertEqual(flatInvoice.commonFee, 200)
+        XCTAssertEqual(flatInvoice.amount, 3850)
     }
 
     // MARK: - IOS-CRIT-04
