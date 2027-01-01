@@ -56,20 +56,14 @@ struct RoomListView: View {
                 if selectedTab == .tenants {
                     currentTabView
                         .id(selectedTab)
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.98)),
-                            removal: .opacity
-                        ))
-                        .animation(.easeInOut(duration: 0.25), value: selectedTab)
+                        .transition(.opacity)
+                        .animation(.easeOut(duration: 0.15), value: selectedTab)
                 } else {
                     ScrollView(showsIndicators: false) {
                         currentTabView
                             .id(selectedTab)
-                            .transition(.asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.98)),
-                                removal: .opacity
-                            ))
-                            .animation(.easeInOut(duration: 0.25), value: selectedTab)
+                            .transition(.opacity)
+                            .animation(.easeOut(duration: 0.15), value: selectedTab)
                     }
                     .scrollDisabled(selectedTab == .securityToken)
                     .scrollDismissesKeyboard(.interactively)
@@ -135,17 +129,6 @@ struct RoomListView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 10)
                     .padding(.bottom, 15)
-                    .background(
-                        LinearGradient(
-                            colors: [
-                                (colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.14) : Color(red: 0.94, green: 0.95, blue: 0.98)).opacity(0.92),
-                                (colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.14) : Color(red: 0.94, green: 0.95, blue: 0.98)).opacity(0.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .ignoresSafeArea(edges: .top)
-                    )
                     Spacer()
                 }
             }

@@ -795,3 +795,11 @@
   - Backend: `go vet ./...`, `go test -count=1 ./...`, `go test -count=1 -race ./handlers ./core` ผ่าน 100% (`0` races)
   - iOS (`iPhone 17` / `iOS 27.2`): `DormiNetXTests` **69/69 PASS**
   - iPhone `F`: iPhone F not connected
+
+## 2027-01-01 19:07 (+07:00) | ลบแถบสีทึบด้านบนและลดการซ้อนทับตอนเปลี่ยนหน้าใน `RoomListView`
+
+- **คำขอ:** แก้อาการมีขอบบนสีดำและภาพซ้อนทับช่วงเสี้ยววินาทีตอนสลับหน้าในแอป
+- **การแก้ไข (`DormiNetX/Views/RoomListView.swift`):**
+  - ลบ `LinearGradient` ทึบแสงด้านหลังแถบหัวจอบนสุดออก เพื่อให้พื้นหลัง `GlassBackgroundView` โปร่งต่อเนื่องเต็มจอ
+  - ปรับ transition ตอนสลับแท็บเป็น `.opacity` (`easeOut(duration: 0.15)`) ลดการซ้อนทับระหว่างหน้าเก่ากับหน้าใหม่
+- **ผลลัพธ์:** Build, Sign, Install ทับลง iPhone F สำเร็จ (exit 0)
