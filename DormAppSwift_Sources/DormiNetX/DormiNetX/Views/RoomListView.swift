@@ -471,7 +471,8 @@ struct RoomListView: View {
         if user.status == "จอง" {
             return month == moveIn
         }
-        if !user.contractEndDate.isEmpty,
+        if user.indefiniteContract != 1,
+           !user.contractEndDate.isEmpty,
            let endMonth = BillingCycle.normalizedMonthKey(String(user.contractEndDate.prefix(7))),
            !endMonth.isEmpty,
            month > endMonth {

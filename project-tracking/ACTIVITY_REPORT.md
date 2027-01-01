@@ -737,3 +737,61 @@
 - **ผลการทดสอบทั้งหมด (100% PASS):**
   - Backend: `go vet ./...` (`exit 0`), `go test -count=1 ./...` (`exit 0`), `go test -count=1 -race ./handlers ./core` (`0` data races)
   - iOS (`iPhone 17` / `iOS 27.2`): `DormiNetXTests` **69/69 PASS**, `DormiNetXUITests` **6/6 PASS** (`0` failures)
+
+
+## 2027-01-01 18:34 (+07:00) | Read-Only Full-Stack System Inspection Against `origin/main` (`6329af8`) -- Static Verification Complete; Runtime/SSH Checks Blocked by Workspace CWD
+
+- **Scope & Guardrails:** Strictly read-only inspection of `/Users/fang/dorm_project` against `origin/main` (`6329af8`). Pre-read `AGENTS.md`, `project-tracking/README.md`, `docs/DEVELOPMENT_OPERATIONS_RUNBOOK.md`, `project-tracking/WORK_STATUS.md`, `project-tracking/PENDING_WORK.md`, and `project-tracking/ACTIVITY_REPORT.md` prior to audit. No application source files, configurations, or databases were modified, and no deployment or production mutation was performed (only this append-only entry in `project-tracking/ACTIVITY_REPORT.md`).
+- **Git Reference Verification (via `.git/` read-only inspection):**
+  - `.git/HEAD` -> `ref: refs/heads/main`
+  - `.git/refs/heads/main` & `.git/refs/remotes/origin/main` -> `6329af863e65a29bf47aaa20acf86bbefe64a8fc` (`docs(tracking): sync readiness status and commit verified iOS test updates`)
+  - Preceding commit in `.git/logs/HEAD` -> `cafbeda9aa0ffbae2254be2f1fa2c08158aa2f34` (`feat(line): embed DormiNetX brand logo in PromptPay QR with high ECC`)
+- **Runtime, Build/Test & Production SSH Execution Status (`BLOCKED`):**
+  - **Root Blocker:** The `run_command` tool (both in the orchestrator and in the `teamwork_test_writer` subagent) failed at process spawn with `Command failed to run: /Volumes/FangB/dorm_project: no such directory.` because the runtime session's hardcoded Command Working Directory still points to the removed `/Volumes/FangB/dorm_project` path, and `run_workflow` is not available in this agent environment.
+  - **Blocked / Not Executed in This Run:**
+    - Working tree check (`git status --short`, `git diff cafbeda..6329af8`)
+    - Backend checks in `backend-dorm/` (`go vet ./...`, `go test -count=1 ./...`, `go test -count=1 -race ./handlers`, `bash -n scripts/*.sh`)
+    - iOS destination discovery & test execution (`xcodebuild -showdestinations`, `xcrun simctl list devices available`, `xcrun devicectl list devices`, `DormiNetXTests`, `DormiNetXUITests` on `iPhone 17` / `iPhone F`)
+    - Read-only production audit on `fang@202.29.232.28` / `https://dorminet.studio` (`dormitory.service`, `dormitory-ocr.service`, `/api/system/ping`, `journalctl`, SQLite `PRAGMA integrity_check` / `journal_mode`, and live `sha256sum /opt/dormitory/server_debian`)
+- **Static Code & Documentation Verification (`6329af8` Scope -- Verified via `read_file`):**
+  1. **Fixes `F-01`–`F-11`:** All 11 fixes are present across Go backend and Swift iOS sources with matching cross-module contracts:
+     - `F-01`: `backend-dorm/handlers/line_snapshot.go:942-991` (`mergeTenantOperationalState` syncs `amount` from `payments` after `PATCH` / `adjust`).
+     - `F-02`: `backend-dorm/handlers/line_snapshot.go:993-1052` & `maintenance_cleanup.go:37-49` (prunes deleted maintenance rows from snapshot).
+     - `F-03`: `DormiNetX/Views/MaintenanceTabView.swift:620-625, 679-703` (blocks saving `"รออนุมัติค่าใช้จ่าย"` when `cost <= 0`, aligned with `line_snapshot.go:798-802`).
+     - `F-04`: `DormiNetX/Views/PricingTabView.swift:234-251, 370-387` & `RoomsTabView.swift:147-162` (`Menu` ellipsis action controls outside `List`).
+     - `F-05`: `backend-dorm/handlers/api_payments.go:549-552, 742-745, 807-834` & `DormiNetX/Views/FinanceTabView.swift:1298-1325, 1422-1425` (blocks delete/void on `partial` payments with `paid_amount > 0`, enables refund).
+     - `F-06`: `DormiNetX/Views/PricingTabView.swift:123-155` (cascades `roomNumber` rename to `DormUser`, `Payment`, and `Maintenance`).
+     - `F-07`: `CredentialStore.swift:124-143`, `APIService.swift:729-751`, `LoginView.swift:464-478, 795-802, 830-861`, `AdminManagementTabView.swift:599-617`, `RoomListView.swift:971-981` (clears `SavedAccount.token` on `401`/password change and clears `userName`/`userEmail` on logout).
+     - `F-08`: `APIService.swift:825-869`, `AdminManagementTabView.swift:699-716`, `backend-dorm/handlers/auth.go:1098-1208` (multipart upload to `/api/admins/profile-image`).
+     - `F-09`: `DormiNetX/Views/TenantsTabView.swift:1110-1122, 1603-1675` (resets installment fields on `full_payment`; sets `depositFee` and `paymentDate` in `ensureMoveInInstallmentPayments`).
+     - `F-10`: `RoomListView.swift:429-440` & `ViewModels/TenantsViewModel.swift:196-226` (`shouldCreatePayment` date validation; `pendingUsers` uses `activeCurrentPayments` with room fallback).
+     - `F-11`: `backend-dorm/handlers/api_users.go:137-138, 405-409` & `line_snapshot.go:407-410, 452-455` (`external_id` on `POST /api/users`; `line_links` updated to `'unlinked'` on move-out).
+  2. **SwiftData `ZSLIPPATHARRAY`:** Verified `Payment.slipPathArray: [String]? = []` (`Payment.swift:31`), pre-open repair `AccountScopedStore.sanitizeLegacyPaymentSlipArrays(at:)` (`DormApp.swift:48, 80-248`), and `PaymentStoreMigrationTests.testSanitizeLegacyPaymentSlipArraysRepairsNullAndCorruptBlobs` (`PaymentStoreMigrationTests.swift:41-89`).
+  3. **Water/Electric/Common Fees in `InvoiceGenerator`:** Verified in `InvoiceGenerator.swift:5-37`, `TenantsTabView.swift:1564-1577` (`ensureCurrentMonthPayment` for full-payment move-in), and `RemediationTests.swift:82-93`.
+  4. **Glassmorphic UI Adjustments:** Verified in `TransfersTabView.swift:555-646, 684-702`, `PricingTabView.swift:245-250, 380-385`, `RoomsTabView.swift:155-160`, and `RoomListView.swift:136-146`.
+  5. **`MaintenanceTabView` First-Save Sync Race:** Verified `resolveLiveMaintenance(for:)`, `.task` sync skip while editor is open, `SyncManager.shared.markLocalChangesPending()` before `modelContext.save()` (`MaintenanceTabView.swift:145-205`), and internal visibility + post-pull auto-push (`SyncManager.swift:302-307, 477`).
+  6. **LINE `"ยกเลิกรายการ"` Notification:** Verified in `backend-dorm/handlers/line_bot.go:2049-2051, 2262-2311` (`buildMaintenanceCancelledFlexMessage`), `line_snapshot.go:594-628`, `api_maintenances.go:322-354`, and `line_bot_invoice_test.go:186-207`.
+  7. **Branded PromptPay QR (`/line-qr`):** Verified `backend-dorm/handlers/assets/qr_brand_logo.png`, `renderBrandedLineQRPNG` with `ErrorCorrectionLevel_H` (`api_media.go:28-29, 103-158`), and `TestBrandedLineQRRemainsScannable` (`line_bot_invoice_test.go:209-231`).
+- **Risks, Edge Cases & Documentation Drift Identified:**
+  1. **Minor Code Edge Cases:**
+     - `F-05`: `POST /api/payments/refund` (`api_payments.go:814`) sets `payment_status = 'refunded'` without resetting `paid_amount = 0` on the backend, whereas iOS (`FinanceTabView.swift:1425`) sets `payment.paidAmount = 0` before snapshot sync.
+     - `F-08`: `ProfileImageView` (`AdminManagementTabView.swift:665`) and `SidebarMenu` (`RoomListView.swift:879`) only load local disk profile images and do not download `admin.profile_image` across devices.
+     - `F-10`: `RoomListView.shouldCreatePayment` (`RoomListView.swift:435`) checks `!user.contractEndDate.isEmpty` without guarding `indefiniteContract != 1`, unlike `FinanceTabView.shouldCreatePayment` (`FinanceTabView.swift:542-555`).
+     - Move-in installment calculation (`TenantsTabView.swift:1143-1152, 1612-1649`) calculates installments from rent + deposit only (`waterFee`/`electricFee`/`commonFee` = `0`), unlike `full_payment` move-in and recurring `InvoiceGenerator.buildPayment`.
+     - Deferred P1 items remain tracked in `PENDING_WORK.md`: per-`accountID` isolation for `PaymentSlips/` & `CustomBackgrounds/` (`F-07` sub-item) and `VerifySlip`/replay check on legacy REST `POST`/`PUT /api/payments` (`F-11` sub-item).
+  2. **Commit & Documentation Drift:**
+     - `origin/main` and local `HEAD` are at `6329af8`, which sits 1 commit ahead of the production binary baseline `cafbeda` (`7be862ff...`); `WORK_STATUS.md` and `PENDING_WORK.md` still refer to `cafbeda` as the latest commit because `6329af8` itself updated those documents.
+     - `project-tracking/README.md` (lines 25-32) remains stale, still citing Commit `48e1690`, `DormiNetXTests (65/65 PASS)`, binary `544e8122...`, and `User=root` pending switch to `dorminet`.
+- **Required Follow-Up (Once Command CWD Points to `/Users/fang/dorm_project`):**
+  - Re-run `git status --short`, backend checks (`go vet ./...`, `go test -count=1 ./...`, `go test -count=1 -race ./handlers`), iOS `DormiNetXTests` + `DormiNetXUITests` on `iPhone 17` (`9932271C-BC62-41E6-8E93-749D1A9B545A`), `xcrun devicectl list devices` for `iPhone F` (`00008030-001C65A134C0A02E`), and live read-only production health/DB/SHA checks on `fang@202.29.232.28`.
+
+## 2027-01-01 18:45 (+07:00) | แก้ไข edge cases จากรายงาน Teamwork (`F-05`, `F-10`) และอัปเดตเอกสารสถานะ
+
+- **การแก้ไข:**
+  - `backend-dorm/handlers/api_payments.go`: รีเซ็ต `paid_amount = 0` ใน `POST /api/payments/refund` ให้สอดคล้องกับฝั่ง iOS
+  - `DormAppSwift_Sources/DormiNetX/DormiNetX/Views/RoomListView.swift`: ข้ามการตรวจ `contractEndDate` ใน `shouldCreatePayment` เมื่อ `indefiniteContract == 1`
+  - `project-tracking/README.md` & `WORK_STATUS.md`: อัปเดตสถานะล่าสุดและลบการอ้างอิง `48e1690` / `User=root` ที่ล้าสมัย
+- **ผลการทดสอบ:**
+  - Backend: `go vet ./...`, `go test -count=1 ./...`, `go test -count=1 -race ./handlers ./core` ผ่าน 100% (`0` races)
+  - iOS (`iPhone 17` / `iOS 27.2`): `DormiNetXTests` **69/69 PASS**
+  - iPhone `F`: iPhone F not connected

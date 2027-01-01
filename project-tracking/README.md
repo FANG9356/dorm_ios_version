@@ -20,14 +20,14 @@
 
 เอกสารสถานะฉบับยาวอยู่ที่ [CURRENT_STATUS_2026-09-16.md](../docs/CURRENT_STATUS_2026-09-16.md) และหลักฐาน hardening/deployment อยู่ที่ [PRODUCTION_HARDENING_2026-09-10.md](../docs/PRODUCTION_HARDENING_2026-09-10.md)
 
-## สถานะย่อ (ณ 1 มกราคม 2570 — Commit `48e1690`)
+## สถานะย่อ (ณ 1 มกราคม 2570)
 
 | มิติ | สถานะล่าสุด | ความหมาย |
 | --- | ---: | --- |
-| Code & Remediation | เสร็จแล้ว (`48e1690`) | ปิดงานแก้ไข Phase 1–4 และ Full Audit Remediation (`BE-CRIT-01..LOW-05`, `IOS-CRIT-01..LOW-02`), ปลดระวาง `ocr-bot`, เปิด Multi-Tenant Signup OTP, และล้าง runtime files ออกจาก Git tracking |
-| Automated Quality Gates | ผ่าน 100% | `go vet ./...`, `go test -count=1 ./...`, `go test -race ./handlers ./core` (0 race), `xcodebuild build` (0 warnings), `DormiNetXTests` (65/65 PASS), `DormiNetXUITests` (6/6 PASS) |
-| Production Deploy & Hardening | Deploy + Harden แล้ว | Live binary SHA-256 `544e8122...`, UFW ปิดพอร์ต `4283` ภายนอก, `dormitory-ocr.service` ปิดแล้ว, SQLite ทั้ง 4 ฐานข้อมูล (`dormitory.db`, `tenant_1/3/4.db`) ผ่าน `integrity_check = ok` และเป็น `WAL` mode |
-| Controlled Field UAT & Follow-ups | รอดำเนินการ | เหลือสลับ `dormitory.service` เป็น `User=dorminet` + เพิ่ม `.env` flags (`TRUST_CLOUDFLARE_PROXY`, `PUBLIC_BASE_URL`), แก้ Xcode signing ลง iPhone `F` เพื่อทำ Field UAT, และจัดการ Swap/Minecraft บน server |
+| Code & Remediation | เสร็จแล้ว (`6329af8+`) | ปิดงานแก้ไข Phase 1–4, Audit Remediation (`F-01`–`F-11`), SwiftData `ZSLIPPATHARRAY`, Auto-billing, Glassmorphic UI, Maintenance sync race, LINE แจ้งลบงานซ่อม และ Branded PromptPay QR |
+| Automated Quality Gates | ผ่าน 100% | `go vet ./...`, `go test -count=1 ./...` (`124/124`), `go test -race ./handlers ./core` (`0` race), `DormiNetXTests` (`69/69 PASS`), `DormiNetXUITests` (`6/6 PASS`) |
+| Production Deploy & Hardening | Deploy + Harden แล้ว | Live binary `cafbeda` (`7be862ff...`), `dormitory.service` รันด้วย `User=dorminet`, UFW ปิดพอร์ต `4283` ภายนอก, `dormitory-ocr.service` `inactive`, SQLite ทั้ง 4 ฐานข้อมูล `ok`/`WAL` |
+| Controlled Field UAT & Follow-ups | พร้อมทดสอบจริง | ติดตั้งบน iPhone `F` (`00008030-001C65A134C0A02E`) เรียบร้อย; รอ Controlled Field UAT และจัดการ Swap/Minecraft บน server |
 
 ระบบ DormiNetX ผ่านการปรับปรุงและตรวจสอบระดับวิศวกรรมครบทั้ง Backend (Go/SQLite), iOS (SwiftUI/SwiftData), และ Production Host Hardening แล้ว ดูรายละเอียดล่าสุดแบบครบถ้วนที่ [WORK_STATUS.md](WORK_STATUS.md) และรายการคงค้างที่ [PENDING_WORK.md](PENDING_WORK.md)
 

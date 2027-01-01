@@ -811,7 +811,7 @@ func SetupPaymentRoutes(masterDB *sql.DB) {
 			return
 		}
 
-		_, err = tx.Exec("UPDATE payments SET payment_status = 'refunded', last_updated = ? WHERE payment_id = ?", canonicalUTCTimestamp(), resolvedPaymentID)
+		_, err = tx.Exec("UPDATE payments SET payment_status = 'refunded', paid_amount = 0, last_updated = ? WHERE payment_id = ?", canonicalUTCTimestamp(), resolvedPaymentID)
 		if err != nil {
 			tx.Rollback()
 			http.Error(w, "Update failed", http.StatusInternalServerError)

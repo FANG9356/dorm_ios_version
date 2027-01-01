@@ -22,7 +22,7 @@
 
 ## สถานะ Production Server ล่าสุด (ยืนยัน 1 มกราคม 2570)
 
-- **Git Commit ที่ Deploy:** `cafbeda` (`origin/main`)
+- **Git Commit ล่าสุดบน `origin/main`:** `6329af8+` (Production รันรุ่น `cafbeda` รอ deploy แพตช์ `paid_amount = 0` บน refund)
 - **Live Binary:** `/opt/dormitory/server_debian` SHA-256 `7be862ffb17c67df1b9fdd28fd8a38f0e9679e746aeece5d33cb34e94ce71e5a` (`dorminet:dorminet`)
 - **Service & Network State:**
   - `dormitory.service`: `active` (`User=dorminet`), listen เฉพาะ `127.0.0.1:4283`
