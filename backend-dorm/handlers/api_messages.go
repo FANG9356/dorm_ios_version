@@ -151,7 +151,7 @@ func messagesReplyHandler(master *sql.DB) http.HandlerFunc {
 
 		now := canonicalUTCTimestamp()
 		res, err := tenantDB.Exec(
-			"INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, created_at) VALUES (?, ?, ?, 'admin', ?, ?, 1, ?)",
+			"INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, is_submitted, created_at) VALUES (?, ?, ?, 'admin', ?, ?, 1, 1, ?)",
 			userID, roomNumber, lineUserID, adminName, msgText, now,
 		)
 		if err != nil {
@@ -247,7 +247,7 @@ func queryResidentMessages(db *sql.DB, lineUserID string) ([]ResidentMessage, er
 	rows, err := db.Query(`
 		SELECT id, COALESCE(user_id, 0), COALESCE(room_number, ''), line_user_id, sender_role, COALESCE(sender_name, ''), message, COALESCE(is_read, 0), created_at
 		FROM resident_messages
-		WHERE line_user_id = ?
+		WHERE line_user_id = ? AND COALESCE(is_submitted, 1) = 1
 		ORDER BY id ASC
 	`, lineUserID)
 	if err != nil {
@@ -284,11 +284,13 @@ func queryResidentThreads(db *sql.DB) ([]ResidentMessageThread, int, error) {
 				WHERE rm2.line_user_id = m.line_user_id
 				  AND rm2.sender_role = 'resident'
 				  AND rm2.is_read = 0
+				  AND COALESCE(rm2.is_submitted, 1) = 1
 			), 0) AS unread_count
 		FROM resident_messages m
 		INNER JOIN (
 			SELECT line_user_id, MAX(id) AS max_id
 			FROM resident_messages
+			WHERE COALESCE(is_submitted, 1) = 1
 			GROUP BY line_user_id
 		) latest ON latest.max_id = m.id
 		LEFT JOIN users u ON u.line_user_id = m.line_user_id

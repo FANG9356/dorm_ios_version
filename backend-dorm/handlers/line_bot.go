@@ -413,10 +413,12 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 		}
 	} else if botState == "contact_admin" {
 		if text == "สิ้นสุดการฝากข้อความ" {
+			_, _ = db.Exec("UPDATE resident_messages SET is_submitted = 1 WHERE line_user_id = ? AND is_submitted = 0", lineUserID)
 			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 			replyToLine(replyToken, "รับเรื่องเรียบร้อยค่ะ นิติบุคคลจะติดต่อกลับโดยเร็วที่สุดนะคะ")
 			return
 		} else if text == "เมนู" || text == "ยกเลิก" || text == "ออก" {
+			_, _ = db.Exec("UPDATE resident_messages SET is_submitted = 1 WHERE line_user_id = ? AND is_submitted = 0", lineUserID)
 			db.Exec("UPDATE users SET bot_state = 'none' WHERE line_user_id = ?", lineUserID)
 		} else if text != "การเงิน" && text != "แจ้งซ่อม" && !strings.HasPrefix(text, "ผูกบัญชี") {
 			msgText := strings.TrimSpace(text)
@@ -424,13 +426,14 @@ func handleTextMessage(master, db *sql.DB, accountID int, replyToken, lineUserID
 				return
 			}
 			_, insertErr := db.Exec(
-				"INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, created_at) VALUES (?, ?, ?, 'resident', ?, ?, 0, ?)",
+				"INSERT INTO resident_messages (user_id, room_number, line_user_id, sender_role, sender_name, message, is_read, is_submitted, created_at) VALUES (?, ?, ?, 'resident', ?, ?, 0, 0, ?)",
 				userID, roomNumber, lineUserID, fullName, msgText, canonicalUTCTimestamp(),
 			)
 			if insertErr != nil {
 				replyToLine(replyToken, "เกิดข้อผิดพลาดในการบันทึกข้อความ กรุณาลองใหม่อีกครั้งค่ะ")
 				return
 			}
+			replyToLineWithQuickReply(replyToken, "รับข้อความไว้แล้วค่ะ พิมพ์ต่อได้เลยหรือกดปุ่มด้านล่างเมื่อเรียบร้อยนะคะ", []string{"สิ้นสุดการฝากข้อความ"})
 			return
 		}
 	}

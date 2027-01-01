@@ -75,16 +75,16 @@ func TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu(t *testing.T) {
 		t.Fatalf("expected bot_state 'contact_admin', got %q", botState)
 	}
 
-	// 2. User types multiple messages while in contact_admin state
+	// 2. User types multiple messages while in contact_admin state (buffered, not yet visible in app)
 	handleTextMessage(master, tenantDB, 1, "reply-2", "U_RESIDENT_104", "อยากทราบว่าจ่ายเงินตามเงื่อนไขเดิมหลังสิ้นปีได้ไหมคะ", "https://dorminet.studio")
 	handleTextMessage(master, tenantDB, 1, "reply-3", "U_RESIDENT_104", "รบกวนติดต่อกลับด้วยนะคะ", "https://dorminet.studio")
 
-	var count int
-	if err := tenantDB.QueryRow("SELECT COUNT(*) FROM resident_messages WHERE line_user_id = 'U_RESIDENT_104'").Scan(&count); err != nil {
+	threadsBefore, _, err := queryResidentThreads(tenantDB)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 2 {
-		t.Fatalf("expected 2 saved messages, got %d", count)
+	if len(threadsBefore) != 0 {
+		t.Fatalf("expected 0 submitted threads before ending message, got %d", len(threadsBefore))
 	}
 
 	// Bot stays in contact_admin until user finishes
@@ -93,11 +93,19 @@ func TestLineContactAdminFlowPersistsMessagesAndResetsOnMenu(t *testing.T) {
 		t.Fatalf("expected bot_state to remain 'contact_admin', got %q", botState)
 	}
 
-	// 3. User clicks "สิ้นสุดการฝากข้อความ" to exit contact_admin mode
+	// 3. User clicks "สิ้นสุดการฝากข้อความ" to submit and exit contact_admin mode
 	handleTextMessage(master, tenantDB, 1, "reply-4", "U_RESIDENT_104", "สิ้นสุดการฝากข้อความ", "https://dorminet.studio")
 	_ = tenantDB.QueryRow("SELECT bot_state FROM users WHERE line_user_id = 'U_RESIDENT_104'").Scan(&botState)
 	if botState != "none" {
 		t.Fatalf("expected bot_state 'none' after สิ้นสุดการฝากข้อความ, got %q", botState)
+	}
+
+	threadsAfter, unreadAfter, err := queryResidentThreads(tenantDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(threadsAfter) != 1 || unreadAfter != 2 {
+		t.Fatalf("expected 1 submitted thread with 2 unread after ending, got threads=%d unread=%d", len(threadsAfter), unreadAfter)
 	}
 }
 

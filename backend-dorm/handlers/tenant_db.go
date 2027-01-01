@@ -245,8 +245,10 @@ func InitializeTenantDatabase(db *sql.DB) {
 		sender_name TEXT DEFAULT '',
 		message TEXT NOT NULL DEFAULT '',
 		is_read INTEGER DEFAULT 0,
+		is_submitted INTEGER DEFAULT 1,
 		created_at TEXT NOT NULL DEFAULT ''
 	)`)
+	execTenantMigration(db, `ALTER TABLE resident_messages ADD COLUMN is_submitted INTEGER DEFAULT 1`)
 	execTenantMigration(db, `CREATE INDEX IF NOT EXISTS idx_resident_messages_line_user ON resident_messages(line_user_id, id)`)
-	execTenantMigration(db, `CREATE INDEX IF NOT EXISTS idx_resident_messages_unread ON resident_messages(sender_role, is_read)`)
+	execTenantMigration(db, `CREATE INDEX IF NOT EXISTS idx_resident_messages_unread ON resident_messages(sender_role, is_read, is_submitted)`)
 }
