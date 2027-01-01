@@ -642,6 +642,41 @@ func materializeLineSnapshotIntoWithNotifier(master, tenantDB *sql.DB, accountID
 	if err := deleteStaleRecords(tx, "payments", activePaymentIDs); err != nil {
 		return err
 	}
+	if notifier != nil {
+		delRows, qErr := tx.Query(`SELECT external_id, COALESCE(room_number, ''), COALESCE(issue, ''),
+			COALESCE(cost, 0), COALESCE(reported_at, ''), COALESCE(resolved_at, ''), COALESCE(payment_method, '')
+			FROM maintenances WHERE COALESCE(external_id, '') != ''`)
+		if qErr != nil {
+			return qErr
+		}
+		for delRows.Next() {
+			var extID, roomNum, issueText, reportedAt, resolvedAt, payMethod string
+			var cost float64
+			if sErr := delRows.Scan(&extID, &roomNum, &issueText, &cost, &reportedAt, &resolvedAt, &payMethod); sErr != nil {
+				delRows.Close()
+				return sErr
+			}
+			if !activeMaintenanceIDs[extID] {
+				statusChanges = append(statusChanges, maintenanceStatusChange{
+					EventKey:      fmt.Sprintf("maintenance-deleted:%d:%s", accountID, extID),
+					MaintenanceID: extID,
+					RoomNumber:    roomNum,
+					Issue:         issueText,
+					Status:        "ยกเลิกรายการ",
+					Cost:          cost,
+					ReportedAt:    reportedAt,
+					ResolvedAt:    resolvedAt,
+					PaymentMethod: payMethod,
+					LastUpdated:   canonicalUTCTimestamp(),
+				})
+			}
+		}
+		if err := delRows.Err(); err != nil {
+			delRows.Close()
+			return err
+		}
+		delRows.Close()
+	}
 	if err := deleteStaleRecords(tx, "maintenances", activeMaintenanceIDs); err != nil {
 		return err
 	}

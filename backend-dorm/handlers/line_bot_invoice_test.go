@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -177,5 +178,27 @@ func TestLineInvoiceFlexMessageExcludesQRWhenNotDue(t *testing.T) {
 	flexPaid := buildLineInvoiceFlexMessage(masterDB, 1, paidInvoice)
 	if flexPaid["type"] != "bubble" {
 		t.Fatalf("expected single bubble for paid bill, got %v", flexPaid["type"])
+	}
+}
+
+func TestMaintenanceCancelledFlexMessageRendersCleanly(t *testing.T) {
+	flex, err := buildMaintenanceStatusFlexMessage(maintenanceStatusNotification{
+		RoomNumber:  "104",
+		Issue:       "ก๊อกน้ำรั่ว",
+		Status:      "ยกเลิกรายการ",
+		LastUpdated: "2027-01-01T08:00:00Z",
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("buildMaintenanceStatusFlexMessage failed: %v", err)
+	}
+	encoded, err := json.Marshal(flex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := string(encoded)
+	for _, want := range []string{"ยกเลิกรายการแจ้งซ่อม", "ห้อง 104", "ก๊อกน้ำรั่ว", "ผู้ดูแลระบบได้ลบรายการแจ้งซ่อมนี้ออกจากระบบแล้ว"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("cancelled maintenance flex missing %q: %s", want, msg)
+		}
 	}
 }

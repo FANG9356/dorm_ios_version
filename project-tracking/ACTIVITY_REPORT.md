@@ -656,3 +656,36 @@
 - **ผลการทดสอบ:**
   - `DormiNetXTests` (`iPhone 17` / `iOS 27.2`): **69/69 PASS** (`0 failures`)
   - iPhone `F` (`00008030-001C65A134C0A02E`): Build, Sign, Install ทับ (ไม่ล้างข้อมูลเดิม) และ Launch ลง iPhone F สำเร็จ (exit 0)
+
+## 2027-01-01 15:20 (+07:00) | ปรับปรุง UI หลักฐานการโอน, ตั้งค่าราคา และหัวจอเลื่อนให้โปร่งเรียบเข้าธีมเดียวกัน
+
+- **คำขอ:** ปรับ UI หน้าหลักฐานการโอน (`TransfersTabView`) และหน้าตั้งค่าราคา (`PricingTabView` / `RoomsTabView` / `RoomListView`) ให้โปร่ง เรียบง่าย เข้าธีม Glassmorphic เดียวกับหน้าทะเบียนลูกบ้านและห้องพัก ไม่ทึบและไม่ใช้สีเด่นเกินไป
+- **การแก้ไข:**
+  - `DormiNetX/Views/TransfersTabView.swift`: เปลี่ยนการ์ดหลักฐานจากพื้นหลังทึบและกรอบ/ไอคอนสีจัด มาใช้พื้นหลังโปร่งแสง (`Color.white.opacity(...)`), กรอบสีนุ่ม, placeholder แบบโปร่งเรียบ และใช้จุดสีเล็กขนาด `6pt` แสดงหมวดหมู่แทนสีทึบทั้งการ์ด
+  - `DormiNetX/Views/PricingTabView.swift` & `RoomsTabView.swift`: เปลี่ยนปุ่ม `Menu` จากไอคอนสีฟ้าสว่างเป็นปุ่มวงกลมโปร่งเรียบ (`ellipsis` สี `.secondary`) เข้าธีม
+  - `DormiNetX/Views/RoomListView.swift`: เพิ่ม gradient fade ด้านหลังแถบหัวจอบนสุด (`LinearGradient`) เพื่อป้องกันข้อความเนื้อหาซ้อนทับกับชื่อหน้าเมื่อเลื่อนขึ้นด้านบน
+  - `DormiNetXTests/PaymentStoreMigrationTests.swift` & `RemediationTests.swift`: อ้างอิงแถวทดสอบด้วย `ZSLIPPATH` และใส่ `flatFeeType` ลง `ModelContext`
+- **ผลการทดสอบ:**
+  - `DormiNetXTests` (`iPhone 17` / `iOS 27.2`): **69/69 PASS** (`0 failures`)
+  - iPhone `F` (`00008030-001C65A134C0A02E`): Build, Sign, Install ทับ (ไม่ล้างข้อมูลเดิม) และ Launch ลง iPhone F สำเร็จ (exit 0)
+
+## 2027-01-01 15:35 (+07:00) | แก้บั๊กบันทึกสถานะงานซ่อมครั้งแรกไม่ติดใน `MaintenanceTabView`
+
+- **คำขอ:** แก้อาการแก้ไขสถานะงานซ่อมในหน้าแจ้งซ่อมแล้วกดบันทึกครั้งแรกไม่อัปเดต ต้องกดซ้ำรอบสองถึงจะติด
+- **สาเหตุ (Root Cause):** ระหว่างที่เปิดหน้าแก้ไข (`MaintenanceEditor`) หากมีการซิงก์พื้นหลัง (`syncWithGoBackend` / `applySnapshot`) ลบและสร้าง object `Maintenance` ใหม่ใน `modelContext`, `editingMaintenance` ที่ส่งเข้า sheet จะหลุดจาก `modelContext` (`detached`) ทำให้ `onSave` บันทึกค่าลง object เก่าที่ไม่ถูก persist
+- **การแก้ไข:**
+  - `DormiNetX/Views/MaintenanceTabView.swift`: เพิ่ม `resolveLiveMaintenance(for:)` เพื่อดึง `Maintenance` ตัวจริงจาก `modelContext` ตาม `id` (หรือ insert กลับหาก detached) ใน `onSave` และ `onDelete`, ข้าม `syncWithGoBackend` ใน `.task` ขณะเปิด editor, และเรียก `SyncManager.shared.markLocalChangesPending()` ก่อน `modelContext.save()`
+  - `DormiNetX/Services/SyncManager.swift`: เปิดสิทธิ์ `markLocalChangesPending()` เป็น internal สำหรับเรียกใช้ก่อน save
+- **ผลการทดสอบ:**
+  - `DormiNetXTests` (`iPhone 17` / `iOS 27.2`): **69/69 PASS** (`0 failures`)
+  - iPhone `F` (`00008030-001C65A134C0A02E`): Build, Sign, Install ทับ (ไม่ล้างข้อมูลเดิม) และ Launch ลง iPhone F สำเร็จ (exit 0)
+
+## 2027-01-01 15:48 (+07:00) | เพิ่มการแจ้งเตือนฝั่ง LINE เมื่อลบรายการแจ้งซ่อม
+
+- **คำขอ:** เพิ่มการแจ้งเตือนไปยัง LINE ลูกบ้านเมื่อแอดมินลบรายการแจ้งซ่อมออกจากระบบ
+- **การแก้ไข:**
+  - `backend-dorm/handlers/line_bot.go`: เพิ่ม `buildMaintenanceCancelledFlexMessage` สำหรับสถานะ `"ยกเลิกรายการ"` ใน `buildMaintenanceStatusFlexMessage`
+  - `backend-dorm/handlers/line_snapshot.go`: ใน `materializeLineSnapshotPayload` เมื่อ `notifier != nil` ให้ตรวจจับรายการแจ้งซ่อมที่ถูกลบออกจาก `activeMaintenanceIDs` ก่อน `deleteStaleRecords` และคิวส่งแจ้งเตือน `"ยกเลิกรายการ"` (`maintenance-deleted:<accountID>:<extID>`) ไปยัง LINE
+  - `backend-dorm/handlers/api_maintenances.go`: เพิ่มการคิวแจ้งเตือน `"ยกเลิกรายการ"` ใน `DELETE /api/maintenances`
+  - `backend-dorm/handlers/line_bot_invoice_test.go`: เพิ่ม `TestMaintenanceCancelledFlexMessageRendersCleanly`
+- **ผลการทดสอบ:** `go vet ./...`, `go test -count=1 ./...`, และ `go test -count=1 -race ./handlers ./core` ผ่านทั้งหมด (0 data races)

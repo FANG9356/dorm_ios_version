@@ -602,7 +602,7 @@ private struct RoomEvidenceCard: View {
                     .frame(height: 140)
                     .clipped()
 
-                // Top Floating Badges (Solid Translucent Background - No Material Blur Overhead)
+                // Top Floating Badges (Translucent, Airy Glass Style)
                 HStack(alignment: .top) {
                     // Room Badge
                     Text("ห้อง \(item.roomNumber)")
@@ -610,18 +610,18 @@ private struct RoomEvidenceCard: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
-                        .background(Color.black.opacity(0.65), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.6))
 
                     Spacer(minLength: 4)
 
                     // Minimalist Category Badge
                     Image(systemName: item.category.icon)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
                         .frame(width: 24, height: 24)
-                        .background(item.category.accentColor, in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 0.5))
+                        .background(Color.black.opacity(0.45), in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.6))
                 }
                 .padding(8)
 
@@ -647,10 +647,15 @@ private struct RoomEvidenceCard: View {
 
             // Card Text Details
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
-                    .font(.custom("SukhumvitSet-Bold", size: 12))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(item.category.accentColor.opacity(0.85))
+                        .frame(width: 6, height: 6)
+                    Text(item.title)
+                        .font(.custom("SukhumvitSet-Bold", size: 12))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
 
                 Text(item.subtitle)
                     .font(.custom("SukhumvitSet-Medium", size: 11))
@@ -665,7 +670,7 @@ private struct RoomEvidenceCard: View {
                         Text(item.dateFormatted)
                             .font(.custom("SukhumvitSet-Text", size: 10))
                     }
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
 
                     Spacer(minLength: 4)
@@ -673,7 +678,7 @@ private struct RoomEvidenceCard: View {
                     if let amount = item.amount, amount > 0 {
                         Text("฿\(amount.formatted())")
                             .font(.custom("SukhumvitSet-Bold", size: 11))
-                            .foregroundStyle(item.category.accentColor)
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
                 }
@@ -684,22 +689,22 @@ private struct RoomEvidenceCard: View {
         }
         .frame(maxWidth: .infinity)
         .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
+            colorScheme == .dark ? Color.white.opacity(0.07) : Color.white.opacity(0.62),
             in: RoundedRectangle(cornerRadius: 18, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(
-                    item.category.accentColor.opacity(colorScheme == .dark ? 0.35 : 0.20),
+                    colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.70),
                     lineWidth: 1
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.12 : 0.04),
-            radius: 4,
+            color: Color.black.opacity(colorScheme == .dark ? 0.10 : 0.04),
+            radius: 6,
             x: 0,
-            y: 2
+            y: 3
         )
     }
 }
@@ -741,21 +746,14 @@ private struct RoomMediaThumbnailView: View {
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                // Luminous Digital Slip Placeholder (Lightweight Gradient)
+                // Clean Frosted-Style Placeholder (Matches Airy Glass Theme)
                 ZStack {
-                    LinearGradient(
-                        colors: [
-                            category.accentColor.opacity(0.12),
-                            category.accentColor.opacity(0.03)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+                    Color.primary.opacity(0.03)
 
-                    VStack(spacing: 4) {
-                        Image(systemName: isVideo ? "video.circle.fill" : "doc.plaintext.fill")
-                            .font(.system(size: 24))
-                            .foregroundStyle(category.accentColor.opacity(0.8))
+                    VStack(spacing: 6) {
+                        Image(systemName: isVideo ? "video" : "doc.plaintext")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(.secondary)
 
                         Text("หลักฐานถูกบันทึกแล้ว")
                             .font(.custom("SukhumvitSet-Bold", size: 9))

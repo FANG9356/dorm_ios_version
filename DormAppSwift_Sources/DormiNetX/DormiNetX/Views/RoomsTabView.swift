@@ -170,10 +170,13 @@ private struct RoomManagementRow: View {
                             Label("ย้ายห้อง", systemImage: "arrow.left.arrow.right")
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 18))
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Color.primary.opacity(0.06), in: Circle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }

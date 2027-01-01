@@ -256,10 +256,13 @@ struct PricingTabView: View {
                                         Label("ลบ", systemImage: "trash")
                                     }
                                 } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .font(.system(size: 18))
+                                    Image(systemName: "ellipsis")
+                                        .font(.system(size: 13, weight: .semibold))
                                         .foregroundStyle(.secondary)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color.primary.opacity(0.06), in: Circle())
                                 }
+                                .buttonStyle(.plain)
                             }
                             Text("น้ำ \(roomType.waterFee.formatted(.number.precision(.fractionLength(0)))) ฿  •  ไฟ \(roomType.electricFee.formatted(.number.precision(.fractionLength(0)))) ฿  •  ส่วนกลาง \(roomType.commonFee.formatted(.number.precision(.fractionLength(0)))) ฿")
                                 .font(.custom("SukhumvitSet-Text", size: 11)).foregroundStyle(.secondary)
@@ -451,10 +454,13 @@ private struct PricingRoomRow: View {
                             Label("ลบ", systemImage: "trash")
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 18))
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Color.primary.opacity(0.06), in: Circle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }

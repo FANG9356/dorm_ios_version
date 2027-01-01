@@ -146,6 +146,7 @@ struct MaintenanceTabView: View {
             await SyncManager.shared.syncWithGoBackend(modelContext: modelContext)
         }
         .task {
+            guard editingMaintenance == nil && !showingEditor else { return }
             // Maintenance can be created from LINE while this device is idle.
             // Refresh on entry so the list does not depend on the global
             // refresh button being pressed first.
@@ -162,30 +163,44 @@ struct MaintenanceTabView: View {
         }
         .sheet(item: $editingMaintenance) { maintenance in
             MaintenanceEditor(maintenance: maintenance, rooms: rooms, onDelete: {
-                maintenance.isDeletedLocally = true
-                maintenance.isDirty = true
-                maintenance.lastUpdated = Date()
+                let target = resolveLiveMaintenance(for: maintenance)
+                target.isDeletedLocally = true
+                target.isDirty = true
+                target.lastUpdated = Date()
                 saveAndPush()
             }) { draft in
-                maintenance.roomNumber = draft.roomNumber
-                maintenance.issue = draft.issue
-                maintenance.status = draft.status
-                maintenance.cost = draft.cost
-                maintenance.paymentMethod = draft.paymentMethod
-                maintenance.slipPath = draft.slipPath
-                maintenance.issueImage = draft.issueImage
-                maintenance.quoteApprovedAt = draft.quoteApprovedAt
-                maintenance.reportedAt = draft.reportedAt
-                maintenance.resolvedAt = draft.resolvedAt
-                maintenance.lastUpdated = Date()
-                maintenance.isDirty = true
+                let target = resolveLiveMaintenance(for: maintenance)
+                target.roomNumber = draft.roomNumber
+                target.issue = draft.issue
+                target.status = draft.status
+                target.cost = draft.cost
+                target.paymentMethod = draft.paymentMethod
+                target.slipPath = draft.slipPath
+                target.issueImage = draft.issueImage
+                target.quoteApprovedAt = draft.quoteApprovedAt
+                target.reportedAt = draft.reportedAt
+                target.resolvedAt = draft.resolvedAt
+                target.lastUpdated = Date()
+                target.isDirty = true
                 saveAndPush()
             }
             .iphoneSheetStyle()
         }
     }
 
+    private func resolveLiveMaintenance(for maintenance: Maintenance) -> Maintenance {
+        let targetID = maintenance.id
+        if let existing = (try? modelContext.fetch(FetchDescriptor<Maintenance>()))?.first(where: { $0.id == targetID }) {
+            return existing
+        }
+        if maintenance.modelContext == nil {
+            modelContext.insert(maintenance)
+        }
+        return maintenance
+    }
+
     private func saveAndPush() {
+        SyncManager.shared.markLocalChangesPending()
         do {
             try modelContext.save()
             Task {

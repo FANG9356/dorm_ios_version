@@ -543,7 +543,7 @@ class SyncManager: ObservableObject {
         }
     }
 
-    private func markLocalChangesPending() {
+    func markLocalChangesPending() {
         checkpoint.markChanged()
     }
 

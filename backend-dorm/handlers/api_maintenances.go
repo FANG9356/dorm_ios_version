@@ -299,8 +299,9 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 				if expectedFilename != "" {
 					safeRemoveTenantUpload(master, expectedFilename, accountID)
 				}
-				var issueImage string
-				tenantDB.QueryRow("SELECT COALESCE(issue_image, '') FROM maintenances WHERE id = ?", id).Scan(&issueImage)
+				var extID, roomNum, issueText, reportedAt, issueImage string
+				tenantDB.QueryRow("SELECT COALESCE(external_id, ''), COALESCE(room_number, ''), COALESCE(issue, ''), COALESCE(reported_at, ''), COALESCE(issue_image, '') FROM maintenances WHERE id = ?", id).
+					Scan(&extID, &roomNum, &issueText, &reportedAt, &issueImage)
 				if issueImage != "" {
 					images := strings.Split(issueImage, ",")
 					for _, img := range images {
@@ -310,6 +311,29 @@ func SetupMaintenanceRoutes(master, db *sql.DB) {
 				if _, err := tenantDB.Exec("DELETE FROM maintenances WHERE id = ?", id); err != nil {
 					http.Error(w, "Database error", http.StatusInternalServerError)
 					return
+				}
+				if accountID > 0 && strings.TrimSpace(roomNum) != "" && strings.TrimSpace(issueText) != "" {
+					var lineUserID string
+					_ = tenantDB.QueryRow(`SELECT COALESCE(line_user_id, '') FROM users
+						WHERE room_number = ? AND line_user_id != '' AND status IN ('กำลังพักอาศัย', 'จอง')
+						ORDER BY CASE status WHEN 'กำลังพักอาศัย' THEN 0 ELSE 1 END LIMIT 1`, roomNum).Scan(&lineUserID)
+					if lineUserID != "" {
+						maintKey := extID
+						if maintKey == "" {
+							maintKey = id
+						}
+						_ = EnqueueMaintenanceStatusNotification(master, accountID, maintenanceStatusNotification{
+							EventKey:      fmt.Sprintf("maintenance-deleted:%d:%s", accountID, maintKey),
+							MaintenanceID: maintKey,
+							LineUserID:    lineUserID,
+							RoomNumber:    roomNum,
+							Issue:         issueText,
+							Status:        "ยกเลิกรายการ",
+							ReportedAt:    reportedAt,
+							LastUpdated:   canonicalUTCTimestamp(),
+						})
+						go ProcessPendingLineNotifications(master)
+					}
 				}
 			}
 			if accountID > 0 {
